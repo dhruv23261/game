@@ -42,6 +42,22 @@ namespace MobControl.Level
         private static Mesh cachedRifleMesh;
         private static Material cachedRifleMat;
 
+        private static bool s_l4SavedAtmosphere;
+        private static bool s_savedFog;
+        private static Color s_savedFogColor;
+        private static float s_savedFogStart;
+        private static float s_savedFogEnd;
+        private static Material s_savedSkybox;
+        private static UnityEngine.Rendering.AmbientMode s_savedAmbientMode;
+        private static Color s_savedAmbientSky;
+        private static Color s_savedAmbientEq;
+        private static Color s_savedAmbientGround;
+        private static float s_savedAmbientInt;
+        private static CameraClearFlags s_savedCamFlags;
+        private static Color s_savedCamBg;
+        private static float s_savedCamFar;
+        private static Color s_savedSunColor;
+
         public static void SafeDestroy(Object obj)
         {
             if (obj == null) return;
@@ -753,6 +769,194 @@ namespace MobControl.Level
                 sun.intensity = s_defaultSunIntensity;
             }
 
+            if (level == 5)
+            {
+                // Level 4 "Haunted Graveyard": moonlit night, cold violet-blue mist
+                CaptureCustomAtmosphere(mainCam);
+                Color graveNight = new Color(0.09f, 0.10f, 0.19f, 1f);
+                if (mainCam != null)
+                {
+                    mainCam.clearFlags = CameraClearFlags.SolidColor;
+                    mainCam.backgroundColor = graveNight;
+                    mainCam.farClipPlane = 115.0f;
+                }
+                RenderSettings.skybox = null;
+                RenderSettings.fog = true;
+                RenderSettings.fogColor = graveNight;
+                RenderSettings.fogStartDistance = 24.0f;
+                RenderSettings.fogEndDistance = 92.0f;
+                RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Trilight;
+                RenderSettings.ambientSkyColor = new Color(0.44f, 0.50f, 0.76f, 1f);
+                RenderSettings.ambientEquatorColor = new Color(0.32f, 0.35f, 0.50f, 1f);
+                RenderSettings.ambientGroundColor = new Color(0.19f, 0.21f, 0.24f, 1f);
+                RenderSettings.ambientIntensity = 1.08f;
+                if (sun != null)
+                {
+                    sun.color = new Color(0.66f, 0.75f, 1.0f, 1f);
+                    sun.intensity = s_defaultSunIntensity * 0.78f;
+                }
+                return;
+            }
+
+            if (level == 6)
+            {
+                CaptureCustomAtmosphere(mainCam);
+                SetDesertStormIntensity(0.42f);
+                return;
+            }
+
+            if (level == 11)
+            {
+                // Level 10 Ruined Highway (user's reference video): hazy warm daylight over a dusty ruined city; the far
+                // end of the highway (where the army and bosses spawn, ~100 m) melts into the dust
+                CaptureCustomAtmosphere(mainCam);
+                Color dust = new Color(0.78f, 0.71f, 0.6f, 1f);
+                if (mainCam != null)
+                {
+                    mainCam.clearFlags = CameraClearFlags.SolidColor;
+                    mainCam.backgroundColor = dust;
+                    mainCam.farClipPlane = 160.0f;
+                }
+                RenderSettings.skybox = null;
+                RenderSettings.fog = true;
+                RenderSettings.fogColor = dust;
+                RenderSettings.fogStartDistance = 38.0f;
+                RenderSettings.fogEndDistance = 135.0f;
+                RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Trilight;
+                RenderSettings.ambientSkyColor = new Color(0.76f, 0.74f, 0.7f, 1f);
+                RenderSettings.ambientEquatorColor = new Color(0.6f, 0.55f, 0.48f, 1f);
+                RenderSettings.ambientGroundColor = new Color(0.34f, 0.3f, 0.26f, 1f);
+                RenderSettings.ambientIntensity = 0.95f;
+                if (sun != null)
+                {
+                    sun.color = new Color(1.0f, 0.94f, 0.84f, 1f);
+                    sun.intensity = s_defaultSunIntensity * 0.95f;
+                }
+                return;
+            }
+
+            if (level == 10)
+            {
+                // Level 9 Ocean Causeway (Mob Control ad match): bright coastal daylight, deep navy ocean sea
+                CaptureCustomAtmosphere(mainCam);
+                Color seaHorizon = new Color(0.05f, 0.19f, 0.36f, 1f);
+                if (mainCam != null)
+                {
+                    mainCam.clearFlags = CameraClearFlags.SolidColor;
+                    mainCam.backgroundColor = seaHorizon;
+                    mainCam.farClipPlane = 195.0f;
+                }
+                RenderSettings.skybox = null;
+                RenderSettings.fog = true;
+                RenderSettings.fogColor = seaHorizon;
+                RenderSettings.fogStartDistance = 40.0f;   // Level 9 enemies spawn ~100 m out: deep in this haze, they walk out of it (no pop-in)
+                RenderSettings.fogEndDistance = 140.0f;
+                RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Trilight;
+                // toned down (user screenshot 3 Dec: the deck and the squad's helmets burnt out to white)
+                RenderSettings.ambientSkyColor = new Color(0.70f, 0.77f, 0.88f, 1f);
+                RenderSettings.ambientEquatorColor = new Color(0.52f, 0.58f, 0.66f, 1f);
+                RenderSettings.ambientGroundColor = new Color(0.28f, 0.31f, 0.36f, 1f);
+                RenderSettings.ambientIntensity = 0.95f;
+                if (sun != null)
+                {
+                    sun.color = new Color(1.0f, 0.97f, 0.92f, 1f);
+                    sun.intensity = s_defaultSunIntensity * 0.95f;
+                }
+                return;
+            }
+
+            if (level == 9)
+            {
+                // Level 8 final boss: bruised violet storm sky
+                CaptureCustomAtmosphere(mainCam);
+                SetCitadelDawn(0f);
+                return;
+            }
+
+            if (level == 8)
+            {
+                // Level 7 "Frozen Lake": moonlit night, deep blue-green haze
+                CaptureCustomAtmosphere(mainCam);
+                Color night = new Color(0.06f, 0.17f, 0.27f, 1f);
+                if (mainCam != null)
+                {
+                    mainCam.clearFlags = CameraClearFlags.SolidColor;
+                    mainCam.backgroundColor = night;
+                    mainCam.farClipPlane = 145.0f;
+                }
+                RenderSettings.skybox = null;
+                RenderSettings.fog = true;
+                RenderSettings.fogColor = night;
+                RenderSettings.fogStartDistance = 34.0f;
+                RenderSettings.fogEndDistance = 125.0f;
+                RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Trilight;
+                RenderSettings.ambientSkyColor = new Color(0.46f, 0.66f, 0.92f, 1f);
+                RenderSettings.ambientEquatorColor = new Color(0.34f, 0.52f, 0.66f, 1f);
+                RenderSettings.ambientGroundColor = new Color(0.22f, 0.32f, 0.42f, 1f);
+                RenderSettings.ambientIntensity = 1.12f;
+                if (sun != null)
+                {
+                    sun.color = new Color(0.68f, 0.82f, 1.0f, 1f);
+                    sun.intensity = s_defaultSunIntensity * 0.92f;
+                }
+                return;
+            }
+
+            if (level == 7)
+            {
+                // Level 6 "Frozen Pass": cold bright overcast, pale blue haze
+                CaptureCustomAtmosphere(mainCam);
+                Color frost = new Color(0.70f, 0.82f, 0.94f, 1f);
+                if (mainCam != null)
+                {
+                    mainCam.clearFlags = CameraClearFlags.SolidColor;
+                    mainCam.backgroundColor = frost;
+                    mainCam.farClipPlane = 150.0f;
+                }
+                RenderSettings.skybox = null;
+                RenderSettings.fog = true;
+                RenderSettings.fogColor = frost;
+                RenderSettings.fogStartDistance = 40.0f;
+                RenderSettings.fogEndDistance = 135.0f;
+                RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Trilight;
+                RenderSettings.ambientSkyColor = new Color(0.72f, 0.82f, 0.98f, 1f);
+                RenderSettings.ambientEquatorColor = new Color(0.62f, 0.70f, 0.82f, 1f);
+                RenderSettings.ambientGroundColor = new Color(0.46f, 0.52f, 0.62f, 1f);
+                RenderSettings.ambientIntensity = 1.0f;
+                if (sun != null)
+                {
+                    sun.color = new Color(1.0f, 0.96f, 0.9f, 1f);
+                    sun.intensity = s_defaultSunIntensity * 0.95f;
+                }
+                return;
+            }
+
+            if (s_l4SavedAtmosphere)
+            {
+                s_l4SavedAtmosphere = false;
+                RenderSettings.fog = s_savedFog;
+                RenderSettings.fogColor = s_savedFogColor;
+                RenderSettings.fogStartDistance = s_savedFogStart;
+                RenderSettings.fogEndDistance = s_savedFogEnd;
+                RenderSettings.skybox = s_savedSkybox;
+                RenderSettings.ambientMode = s_savedAmbientMode;
+                RenderSettings.ambientSkyColor = s_savedAmbientSky;
+                RenderSettings.ambientEquatorColor = s_savedAmbientEq;
+                RenderSettings.ambientGroundColor = s_savedAmbientGround;
+                RenderSettings.ambientIntensity = s_savedAmbientInt;
+                if (mainCam != null)
+                {
+                    mainCam.clearFlags = s_savedCamFlags;
+                    mainCam.backgroundColor = s_savedCamBg;
+                    mainCam.farClipPlane = s_savedCamFar;
+                }
+                if (sun != null)
+                {
+                    sun.color = s_savedSunColor;
+                    sun.intensity = s_defaultSunIntensity;
+                }
+            }
+
             if (level != 2) return;
 
             Color sunsetFog = new Color(0.94f, 0.68f, 0.52f, 1f);
@@ -769,11 +973,111 @@ namespace MobControl.Level
             RenderSettings.fogColor = sunsetFog;
             RenderSettings.fogStartDistance = 70.0f;
             RenderSettings.fogEndDistance = 240.0f;
+            if (mainCam != null) mainCam.farClipPlane = RenderSettings.fogEndDistance + 10f;   // nothing past the fog is visible: don't draw it
 
             if (sun != null)
             {
                 sun.color = new Color(1.0f, 0.84f, 0.66f, 1f);
                 sun.intensity = s_defaultSunIntensity * 1.05f;
+            }
+        }
+
+        /// <summary>Final level light: 0 = violet storm over the citadel, 1 = the sunrise after the Overlord dies.</summary>
+        public static void SetCitadelDawn(float dawn01)
+        {
+            float d = Mathf.Clamp01(dawn01);
+            Color haze = Color.Lerp(new Color(0.17f, 0.07f, 0.23f, 1f), new Color(0.98f, 0.72f, 0.5f, 1f), d);
+            Camera cam = Camera.main;
+            if (cam != null)
+            {
+                cam.clearFlags = CameraClearFlags.SolidColor;
+                cam.backgroundColor = haze;
+                cam.farClipPlane = 150.0f;
+            }
+            RenderSettings.skybox = null;
+            RenderSettings.fog = true;
+            RenderSettings.fogColor = haze;
+            RenderSettings.fogStartDistance = 34.0f;
+            RenderSettings.fogEndDistance = 128.0f;
+            RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Trilight;
+            RenderSettings.ambientSkyColor = Color.Lerp(new Color(0.68f, 0.52f, 0.9f), new Color(1f, 0.9f, 0.82f), d);
+            RenderSettings.ambientEquatorColor = Color.Lerp(new Color(0.52f, 0.38f, 0.66f), new Color(0.92f, 0.74f, 0.58f), d);
+            RenderSettings.ambientGroundColor = Color.Lerp(new Color(0.3f, 0.2f, 0.36f), new Color(0.52f, 0.4f, 0.32f), d);
+            RenderSettings.ambientIntensity = 1.15f;
+            if (s_citadelSun == null || !s_citadelSun.isActiveAndEnabled) s_citadelSun = FindSun();
+            if (s_citadelSun != null)
+            {
+                s_citadelSun.color = Color.Lerp(new Color(0.86f, 0.74f, 1f), new Color(1f, 0.86f, 0.62f), d);
+                s_citadelSun.intensity = s_defaultSunIntensity * Mathf.Lerp(1.0f, 1.2f, d);
+            }
+        }
+        private static Light s_citadelSun;
+
+        private static void CaptureCustomAtmosphere(Camera mainCam)
+        {
+            if (s_l4SavedAtmosphere) return;
+            s_l4SavedAtmosphere = true;
+            s_savedFog = RenderSettings.fog;
+            s_savedFogColor = RenderSettings.fogColor;
+            s_savedFogStart = RenderSettings.fogStartDistance;
+            s_savedFogEnd = RenderSettings.fogEndDistance;
+            s_savedSkybox = RenderSettings.skybox;
+            s_savedAmbientMode = RenderSettings.ambientMode;
+            s_savedAmbientSky = RenderSettings.ambientSkyColor;
+            s_savedAmbientEq = RenderSettings.ambientEquatorColor;
+            s_savedAmbientGround = RenderSettings.ambientGroundColor;
+            s_savedAmbientInt = RenderSettings.ambientIntensity;
+            if (mainCam != null)
+            {
+                s_savedCamFlags = mainCam.clearFlags;
+                s_savedCamBg = mainCam.backgroundColor;
+                s_savedCamFar = mainCam.farClipPlane;
+            }
+            Light sun = FindSun();
+            if (sun != null) s_savedSunColor = sun.color;
+        }
+
+        /// <summary>
+        /// Dynamically shifts Level 5 between thick swirling golden sandstorm haze (storm01 = 1)
+        /// and bright sunlit clear desert skies (storm01 = 0, used at Victory ending).
+        /// </summary>
+        private static Light s_desertSun;
+
+        public static void SetDesertStormIntensity(float storm01)
+        {
+            float s = Mathf.Clamp01(storm01);
+            // Level 5 (user's reference image 1): deep clear blue sky, warm golden horizon haze, strong warm sun
+            Color clearSky = new Color(0.52f, 0.7f, 0.88f, 1f);
+            Color stormHaze = new Color(0.86f, 0.66f, 0.4f, 1f);
+            Color bg = Color.Lerp(clearSky, stormHaze, s);
+            Color fog = Color.Lerp(new Color(0.9f, 0.76f, 0.6f, 1f), stormHaze, s);
+
+            Camera mainCam = Camera.main;
+            if (mainCam != null)
+            {
+                mainCam.clearFlags = CameraClearFlags.SolidColor;
+                mainCam.backgroundColor = bg;
+                mainCam.farClipPlane = Mathf.Lerp(200f, 64f, s);
+            }
+            RenderSettings.skybox = null;
+            RenderSettings.fog = true;
+            RenderSettings.fogColor = fog;
+            // Level 5 rebuild: lighter haze so gates/hazards stay readable (full storm only during the short gust)
+            RenderSettings.fogStartDistance = Mathf.Lerp(55f, 13f, s);
+            RenderSettings.fogEndDistance = Mathf.Lerp(190f, 52f, s);
+            RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Trilight;
+            RenderSettings.ambientSkyColor = Color.Lerp(new Color(0.86f, 0.82f, 0.8f, 1f), new Color(0.86f, 0.68f, 0.44f, 1f), s);
+            RenderSettings.ambientEquatorColor = Color.Lerp(new Color(0.84f, 0.68f, 0.54f, 1f), new Color(0.76f, 0.56f, 0.34f, 1f), s);
+            RenderSettings.ambientGroundColor = new Color(0.5f, 0.36f, 0.26f, 1f);
+            RenderSettings.ambientIntensity = Mathf.Lerp(1.05f, 0.92f, s);
+
+            // called every few frames while the storm eases: don't search the scene for the sun each time
+            if (s_desertSun == null || !s_desertSun.isActiveAndEnabled) s_desertSun = FindSun();
+            Light sun = s_desertSun;
+            if (sun != null)
+            {
+                sun.color = Color.Lerp(new Color(1.0f, 0.86f, 0.7f, 1f), new Color(0.92f, 0.72f, 0.46f, 1f), s);
+                sun.intensity = s_defaultSunIntensity * Mathf.Lerp(1.08f, 0.88f, s);
             }
         }
 

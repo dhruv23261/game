@@ -52,7 +52,8 @@ public static class MobileSizeOptimizer
             foreach (string g in audGuids)
             {
                 string path = AssetDatabase.GUIDToAssetPath(g);
-                if (Skip(path) || path.Replace('\\', '/').Contains("Resources/Audio/AAA/")) continue;
+                string ap = path.Replace('\\', '/');
+                if (Skip(path) || ap.Contains("Resources/Audio/AAA/") || ap.Contains("Resources/Audio/Casual/") || ap.Contains("Resources/Audio/CasualB/")) continue;
                 if (OptimizeAudio(path)) aud++;
             }
         }

@@ -1,0 +1,3 @@
+Casual sound set B (arcade / synth-pop) - ORIGINAL WORK, generated procedurally by game/scripts/audio/gen_casual_audio_b.js
+No samples, recordings, loops or presets from any third party were used. Melodies and arrangements are original.
+No licence or attribution is required.

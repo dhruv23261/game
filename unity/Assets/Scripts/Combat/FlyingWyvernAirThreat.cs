@@ -101,7 +101,7 @@ namespace MobControl.Creatures
                 if (!isSwooping && t > 0.4f)
                 {
                     isSwooping = true;
-                    AudioSource.PlayClipAtPoint(Resources.Load<AudioClip>("Audio/AAA/boss_roar"), transform.position, 0.5f);
+                    MobControl.Audio.ZombieSoundManager.Instance?.PlayRoar(transform.position, 0.5f);
                 }
             }
 
@@ -156,7 +156,7 @@ namespace MobControl.Creatures
             isDead = true;
             if (col != null) col.enabled = false;
 
-            AudioSource.PlayClipAtPoint(Resources.Load<AudioClip>("Audio/AAA/explosion_02"), transform.position, 0.8f);
+            MobControl.Audio.ZombieSoundManager.Instance?.PlayExplosion(transform.position);
 
             if (ZombieRunnerUIManager.Instance != null)
             {

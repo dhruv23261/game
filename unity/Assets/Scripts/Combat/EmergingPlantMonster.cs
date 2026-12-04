@@ -206,8 +206,7 @@ namespace MobControl.Creatures
         {
             currentState = PlantState.Rising;
 
-            var roar = Resources.Load<AudioClip>("Audio/AAA/boss_roar");
-            if (roar != null) AudioSource.PlayClipAtPoint(roar, transform.position, 0.6f);
+            MobControl.Audio.ZombieSoundManager.Instance?.PlayRoar(transform.position, 0.6f);
 
             // 1. Pod shudders
             float shake = 0f;
@@ -307,8 +306,7 @@ namespace MobControl.Creatures
             if (boxCol != null) boxCol.enabled = false;
             if (healthBar != null) healthBar.gameObject.SetActive(false);
 
-            var boom = Resources.Load<AudioClip>("Audio/AAA/explosion_01");
-            if (boom != null) AudioSource.PlayClipAtPoint(boom, transform.position, 0.6f);
+            MobControl.Audio.ZombieSoundManager.Instance?.PlayExplosion(transform.position);
 
             if (spores != null)
             {

@@ -1,0 +1,4 @@
+Casual sound set - ORIGINAL WORK, generated procedurally by game/scripts/audio/gen_casual_audio.js
+No samples, recordings, loops or presets from any third party were used. Every sound is synthesised
+from basic waveforms (sine/triangle/square/saw) and filtered noise; melodies and arrangements are original.
+No licence or attribution is required. Re-run the script to regenerate identical files.

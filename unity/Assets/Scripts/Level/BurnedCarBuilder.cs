@@ -162,6 +162,19 @@ namespace MobControl.Level
             // 3. POPPING SPARKS & FLYING EMBERS
             CreateSparksSystem(vfxRoot.transform);
 
+            // phones: half the particles (smoke overdraw is costly) and no point light (it re-renders everything near it)
+            if (MobControl.Core.MobilePerformance.Active)
+            {
+                foreach (var ps in vfxRoot.GetComponentsInChildren<ParticleSystem>(true))
+                {
+                    var em = ps.emission;
+                    em.rateOverTimeMultiplier *= 0.5f;
+                    var main = ps.main;
+                    main.maxParticles = Mathf.Min(main.maxParticles, 40);
+                }
+                return;
+            }
+
             // 4. REAL-TIME DYNAMIC FIRE LIGHT FLICKER
             GameObject lightObj = new GameObject("FireLight");
             lightObj.transform.SetParent(vfxRoot.transform, false);

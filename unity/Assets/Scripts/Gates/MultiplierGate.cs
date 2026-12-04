@@ -144,6 +144,11 @@ namespace MobControl.Gates
                     MobControl.Audio.ZombieSoundManager.Instance.PlayGatePass();
                 }
 
+                // juice: small camera punch + a bright pop burst where the gate was
+                Camera cam = Camera.main;
+                if (cam != null && cam.TryGetComponent(out SmoothCameraFollow follow)) follow.TriggerShake(0.02f);
+                PopPuffFx.Emit(transform.position + Vector3.up * 1.2f, new Color(0.35f, 0.9f, 1f, 1f), 1.8f);
+
                 // Immediately disable and remove this gate from the scene
                 gameObject.SetActive(false);
                 Destroy(gameObject);

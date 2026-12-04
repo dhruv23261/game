@@ -884,17 +884,28 @@ namespace MobControl.EditorTools
             var es = UnityEngine.EventSystems.EventSystem.current;
             Debug.Log($"EventSystem.current = {(es != null ? es.name : "NULL")}, enabled = {(es != null ? es.enabled : false)}");
 
-            var playBtn = GameObject.Find("Btn_Play");
+            // The home screen builds "Btn_Play_Modular" (older builds: "Btn_Play"). Search inactive objects too:
+            // during Gameplay the home screen is hidden and GameObject.Find would miss it.
+            GameObject playBtn = null;
+            foreach (var b in Object.FindObjectsByType<UnityEngine.UI.Button>(FindObjectsInactive.Include))
+                if (b.name == "Btn_Play_Modular" || b.name == "Btn_Play") { playBtn = b.gameObject; break; }
             if (playBtn == null)
             {
-                Debug.LogError("Btn_Play GameObject NOT FOUND in scene!");
+                Debug.LogWarning(uiMgr.CurrentState == MobControl.UI.ZombieRunnerUIManager.ScreenState.Gameplay
+                    ? "Play button not built yet / not in this scene (you are in Gameplay). Open the home screen and run this again."
+                    : "Play button (Btn_Play_Modular) not found in the scene.");
+                return;
+            }
+            if (!playBtn.activeInHierarchy)
+            {
+                Debug.LogWarning($"Play button '{playBtn.name}' exists but is hidden (screen = {uiMgr.CurrentState}). Open the home screen and run this again.");
                 return;
             }
 
             var rt = playBtn.GetComponent<RectTransform>();
             var img = playBtn.GetComponent<UnityEngine.UI.Image>();
             var btn = playBtn.GetComponent<UnityEngine.UI.Button>();
-            Debug.Log($"Btn_Play: activeInHierarchy={playBtn.activeInHierarchy}, rt.rect={rt.rect}, lossyScale={rt.lossyScale}, anchoredPos={rt.anchoredPosition}, anchorMin={rt.anchorMin}, anchorMax={rt.anchorMax}");
+            Debug.Log($"{playBtn.name}: activeInHierarchy={playBtn.activeInHierarchy}, rt.rect={rt.rect}, lossyScale={rt.lossyScale}, anchoredPos={rt.anchoredPosition}, anchorMin={rt.anchorMin}, anchorMax={rt.anchorMax}");
             Debug.Log($"Btn_Play Image: enabled={(img != null && img.enabled)}, color={(img != null ? img.color.ToString() : "none")}, raycastTarget={(img != null && img.raycastTarget)}");
             Debug.Log($"Btn_Play Button: enabled={(btn != null && btn.enabled)}, interactable={(btn != null && btn.interactable)}");
 

@@ -8,12 +8,27 @@ namespace MobControl.EditorTools
 {
     public class AndroidBuildHelper
     {
+        // Keystore passwords are NOT in source control: they live in Builds/Signing/signing.local
+        // (git-ignored), one "key=value" per line: keystorePass, keyaliasName, keyaliasPass.
+        private static string SigningValue(string key)
+        {
+            string path = Path.Combine(Directory.GetCurrentDirectory(), "Builds", "Signing", "signing.local");
+            if (File.Exists(path))
+                foreach (string line in File.ReadAllLines(path))
+                {
+                    int eq = line.IndexOf('=');
+                    if (eq > 0 && line.Substring(0, eq).Trim() == key) return line.Substring(eq + 1).Trim();
+                }
+            Debug.LogError("[BuildHelper] Missing '" + key + "' in " + path);
+            return "";
+        }
+
         public static void ConfigureAndroidPlayerSettings()
         {
             PlayerSettings.companyName = "MyStudio";
             PlayerSettings.productName = "Zombie Rage";
-            PlayerSettings.bundleVersion = "1.0.1";
-            PlayerSettings.Android.bundleVersionCode = 2;
+            PlayerSettings.bundleVersion = "1.1.0";
+            PlayerSettings.Android.bundleVersionCode = 3;   // Play has 1 (1.0.0) and 2 (1.0.1); must always go up
             PlayerSettings.SetApplicationIdentifier(NamedBuildTarget.Android, "com.mystudio.zombierage");
             PlayerSettings.defaultInterfaceOrientation = UIOrientation.Portrait;
 
@@ -40,6 +55,11 @@ namespace MobControl.EditorTools
 
             PlayerSettings.runInBackground = true;
 
+            // Performance: skin animated characters on the GPU (the soldiers, enemies and Mixamo bosses were all
+            // being deformed on the CPU every frame) and keep multithreaded rendering on.
+            PlayerSettings.meshDeformation = MeshDeformation.GPU;
+            PlayerSettings.MTRendering = true;
+
             ApplyAppIcon();
 
             // No splash: skip the Unity logo screen
@@ -53,9 +73,9 @@ namespace MobControl.EditorTools
             {
                 PlayerSettings.Android.useCustomKeystore = true;
                 PlayerSettings.Android.keystoreName = keystoreFull;
-                PlayerSettings.Android.keystorePass = "ZombieRage2026!SecureKey";
-                PlayerSettings.Android.keyaliasName = "zombierage";
-                PlayerSettings.Android.keyaliasPass = "ZombieRage2026!SecureKey";
+                PlayerSettings.Android.keystorePass = SigningValue("keystorePass");
+                PlayerSettings.Android.keyaliasName = SigningValue("keyaliasName");
+                PlayerSettings.Android.keyaliasPass = SigningValue("keyaliasPass");
                 Debug.Log($"[BuildHelper] Release Keystore configured: {keystoreFull}");
             }
             else
@@ -96,10 +116,15 @@ namespace MobControl.EditorTools
             // Default icon (fallback for every platform/size without an override)
             PlayerSettings.SetIconsForTargetGroup(BuildTargetGroup.Unknown, new[] { icon });
 
+#if UNITY_ANDROID
             // Android adaptive icon: layer 0 = background, layer 1 = foreground (content kept in the 66% safe zone)
+            // UnityEditor.Android only exists when the Android Build Support module is installed and active.
             PlatformIcon[] icons = PlayerSettings.GetPlatformIcons(NamedBuildTarget.Android, UnityEditor.Android.AndroidPlatformIconKind.Adaptive);
             foreach (var pi in icons) pi.SetTextures(bg, fg);
             PlayerSettings.SetPlatformIcons(NamedBuildTarget.Android, UnityEditor.Android.AndroidPlatformIconKind.Adaptive, icons);
+#else
+            Debug.LogWarning("[BuildHelper] Android adaptive icon skipped: switch the build target to Android (needs Android Build Support module).");
+#endif
             AssetDatabase.SaveAssets();
             Debug.Log("[BuildHelper] Zombie Rage app icon applied (default + Android adaptive).");
         }
@@ -141,7 +166,7 @@ namespace MobControl.EditorTools
         {
             string projectBuildDir = Path.Combine(Directory.GetCurrentDirectory(), "Builds");
             if (!Directory.Exists(projectBuildDir)) Directory.CreateDirectory(projectBuildDir);
-            string savePath = Path.Combine(projectBuildDir, "ZombieRage_v1.0.0_Release.aab");
+            string savePath = Path.Combine(projectBuildDir, "ZombieRage_v1.1.0_Release.aab");
 
             PerformBuild(savePath, buildAab: true);
 
@@ -219,9 +244,9 @@ namespace MobControl.EditorTools
                 string keystoreRelative = "Builds/Signing/zombierage_release.keystore";
                 string keystoreFull = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), keystoreRelative));
                 PlayerSettings.Android.keystoreName = keystoreFull;
-                PlayerSettings.Android.keystorePass = "ZombieRage2026!SecureKey";
-                PlayerSettings.Android.keyaliasName = "zombierage";
-                PlayerSettings.Android.keyaliasPass = "ZombieRage2026!SecureKey";
+                PlayerSettings.Android.keystorePass = SigningValue("keystorePass");
+                PlayerSettings.Android.keyaliasName = SigningValue("keyaliasName");
+                PlayerSettings.Android.keyaliasPass = SigningValue("keyaliasPass");
             }
             else
             {

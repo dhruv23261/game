@@ -1,0 +1,49 @@
+fileFormatVersion: 2
+guid: f6487e37df86e21ca61b758b4714a303
+ModelImporter:
+  serializedVersion: 24600
+  internalIDToNameTable: []
+  externalObjects: {}
+  materials:
+    materialImportMode: 0
+    materialName: 0
+    materialSearch: 1
+    materialLocation: 1
+    searchTexturesGlobally: 0
+  animations:
+    legacyGenerateAnimations: 4
+    bakeSimulation: 0
+    resampleCurves: 1
+    optimizeGameObjects: 0
+    removeConstantScaleCurves: 0
+    importAnimation: 1
+    clipAnimations:
+    - serializedVersion: 16
+      name: Walk_Forward_While_Shooting_inplace
+      takeName: Walk_Forward_While_Shooting_inplace
+      firstFrame: 0
+      lastFrame: 98
+      wrapMode: 0
+      loopTime: 1
+      loop: 1
+    - serializedVersion: 16
+      name: Rifle_Charge_inplace
+      takeName: Rifle_Charge_inplace
+      firstFrame: 0
+      lastFrame: 15
+      wrapMode: 0
+      loopTime: 1
+      loop: 1
+    - serializedVersion: 16
+      name: Boxing_Practice_inplace
+      takeName: Boxing_Practice_inplace
+      firstFrame: 0
+      lastFrame: 205
+      wrapMode: 0
+      loopTime: 1
+      loop: 1
+  meshes:
+    globalScale: 1
+    useFileScale: 1
+    isReadable: 0
+  animationType: 2

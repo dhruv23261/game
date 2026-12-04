@@ -12,7 +12,7 @@ namespace MobControl.Level
     /// Obstacles consist ONLY of hazard barricades and shipping containers placed with varied gaps
     /// requiring the player to dodge left, right, or center with the joystick.
     /// </summary>
-    public class EndlessRoadManager : MonoBehaviour
+    public partial class EndlessRoadManager : MonoBehaviour
     {
         public static EndlessRoadManager Instance { get; private set; }
 
@@ -35,6 +35,9 @@ namespace MobControl.Level
             }
         }
 
+        /// <summary>Level 2 arena (Level2Arena): the road stands still and carries no wrecks / lava / containers.</summary>
+        public static bool ArenaMode;
+
         public bool IsMoving => isRunning;
         public float RoadSpeed => roadSpeed;
 
@@ -43,6 +46,11 @@ namespace MobControl.Level
         public const int NUM_SEGMENTS = 6;
         public const float ROAD_WIDTH = 9.8f;
         public const float GUARDRAIL_X = 5.25f;
+        // Level 1 (content level 2) uses a narrower road so edge to edge fits the portrait phone screen
+        /// <summary>Level 1's visuals (narrow road, bridge, roadside props) — also worn by the Level 2 arena.</summary>
+        private bool Level1Look => currentLevel == 2 || ArenaMode;
+        private float RoadW => Level1Look ? Level1Lanes.ROAD_WIDTH : ROAD_WIDTH;
+        private float RailX => Level1Look ? Level1Lanes.GUARDRAIL_X : GUARDRAIL_X;
         public const float DESPAWN_Z = -35.0f;
 
         private readonly List<RoadSegment> segments = new List<RoadSegment>();
@@ -75,8 +83,12 @@ namespace MobControl.Level
         public float CurrentRoadSpeed => isRunning ? roadSpeed : 0.0f;
         public bool IsRunning => isRunning;
 
+        /// <summary>Time.time when the road last went from running to stopped (revive uses it to resume only if death stopped it).</summary>
+        public float LastStopTime { get; private set; } = -1f;
+
         public void SetRunning(bool running)
         {
+            if (isRunning && !running) LastStopTime = Time.time;
             isRunning = running;
         }
 
@@ -233,6 +245,9 @@ namespace MobControl.Level
                 LoadMaterialsAndAssets();
             }
 
+            // New run: forget the old +1 lane tiles / reserve soldiers (their objects die with the old segments)
+            if (PowerStripManager.Instance != null) PowerStripManager.Instance.ResetRun();
+
             // Clean up any existing segment children
             for (int i = transform.childCount - 1; i >= 0; i--)
             {
@@ -247,18 +262,20 @@ namespace MobControl.Level
             {
                 float zPos = -30.0f + (i * SEGMENT_LENGTH);
                 // First 2 segments (under and right in front of player) start empty so player can breathe
-                bool spawnObstacles = (i >= 2);
+                bool spawnObstacles = (i >= 2) && !ArenaMode;
                 RoadSegment seg = CreateSegment(i, zPos, spawnObstacles);
                 segments.Add(seg);
             }
+            // road decor (trees, rails, walls, factory sides…) shares a few materials: batch it
+            MobControl.Core.MobilePerformance.PrepareScenery(gameObject);
             isRunning = true;
         }
 
         private void Update()
         {
             // Only scroll when gameplay is active
-            if (ZombieRunnerUIManager.Instance != null &&
-                ZombieRunnerUIManager.Instance.CurrentState != ZombieRunnerUIManager.ScreenState.Gameplay)
+            // (IsModalOpen also covers the frame between a Restart / Replay scene reload and the level set-up)
+            if (ZombieRunnerUIManager.Instance != null && ZombieRunnerUIManager.Instance.IsModalOpen)
             {
                 return;
             }
@@ -320,12 +337,35 @@ namespace MobControl.Level
 
             // Clear old obstacles and populate with fresh varied pattern
             seg.ClearObstacles();
+            if (ArenaMode)
+            {
+                // Level 2 run phase: the road scrolls but stays clean (gates / zombies come from Level2Arena).
+                // One shared flat road mesh: building a new one per recycle leaked a mesh every few seconds.
+                if (seg.roadMeshFilter != null)
+                {
+                    if (s_flatRoadMesh == null) s_flatRoadMesh = CreateSegmentRoadMesh(new List<Rect>());
+                    ReplaceRoadMesh(seg.roadMeshFilter, s_flatRoadMesh);
+                }
+                return;
+            }
             List<Rect> pitRects = GetPitRectsForStep(totalSegmentsPopulated);
             if (seg.roadMeshFilter != null)
             {
-                seg.roadMeshFilter.sharedMesh = CreateSegmentRoadMesh(pitRects);
+                ReplaceRoadMesh(seg.roadMeshFilter, (pitRects == null || pitRects.Count == 0)
+                    ? (s_flatRoadMesh != null ? s_flatRoadMesh : (s_flatRoadMesh = CreateSegmentRoadMesh(new List<Rect>())))
+                    : CreateSegmentRoadMesh(pitRects));
             }
             PopulateSegmentObstacles(seg);
+        }
+
+        private static Mesh s_flatRoadMesh;
+
+        /// <summary>Swaps a segment's road mesh, destroying the old one unless it is the shared flat mesh.</summary>
+        private static void ReplaceRoadMesh(MeshFilter mf, Mesh next)
+        {
+            Mesh old = mf.sharedMesh;
+            mf.sharedMesh = next;
+            if (old != null && old != next && old != s_flatRoadMesh) Destroy(old);
         }
 
         private RoadSegment CreateSegment(int index, float zPos, bool withObstacles)
@@ -349,11 +389,13 @@ namespace MobControl.Level
             // 1. Asphalt Road Surface (Length 30m, exact UV repeat of 10m -> 3 seamless repeats!)
             seg.roadMeshFilter = CreateSegmentRoadSurface(segObj.transform, pitRects);
 
-            // 2. Dual Steel Guardrails with Amber Reflectors
-            CreateSegmentGuardrails(segObj.transform);
+            // 2. Dual Steel Guardrails with Amber Reflectors — bridge parapets on Level 3, open curbs in the Level 4 graveyard & Level 5 desert
+            if (IsBridgeLevel) CreateBridgeSegment(segObj.transform, index);
+            else if (!Level4Graveyard.IsActive && !Level5Desert.IsActive && !Level6Frost.IsActive && !Level7Lake.IsActive && !Level8Citadel.IsActive && !Level9Jungle.IsActive) CreateSegmentGuardrails(segObj.transform);
 
             // 3. Grass Banks & Nature Monoliths (Pine Trees & Cliff Rocks)
             CreateSegmentNatureEnvironment(segObj.transform);
+            MobControl.Core.MobilePerformance.PrepareScenery(segObj);   // instancing, no scenery shadows on phones
 
             // 4. Obstacle Holder Root
             GameObject obsRoot = new GameObject("ObstaclesRoot");
@@ -364,6 +406,10 @@ namespace MobControl.Level
             {
                 PopulateSegmentObstacles(seg);
             }
+            else if (currentLevel == 2 && PowerStripManager.IsActive)
+            {
+                // Level 1: the road stands still; gates / crates / jars arrive on Level1Conveyor, the divider is static
+            }
 
             return seg;
         }
@@ -371,7 +417,6 @@ namespace MobControl.Level
         /// <summary>Road-mesh holes for the lava pits the next populated segment will contain (must match the Populate* layouts).</summary>
         private List<Rect> GetPitRectsForStep(int step)
         {
-            if (ArmyRunLevel.HandlesLevel(currentLevel)) return new List<Rect>(); // Army Run: clean road, no lava pits
             if (currentLevel == 2) return GetLevel2PitRectsForPattern(GetLevel2PatternId(step));
             // Matches the pattern formula used by PopulateSegmentObstacles for level 1
             int patternId = (step < 10) ? step : (3 + (step % 7));
@@ -415,9 +460,20 @@ namespace MobControl.Level
 
             MeshFilter mf = roadObj.AddComponent<MeshFilter>();
             MeshRenderer mr = roadObj.AddComponent<MeshRenderer>();
-            if (roadMat != null)
+            Material surfaceMat = Level9Jungle.IsActive
+                ? (Level9Jungle.FloorMaterial ?? roadMat)
+                : Level8Citadel.IsActive
+                ? (Level8Citadel.FloorMaterial ?? roadMat)
+                : Level7Lake.IsActive
+                ? (Level7Lake.FloorMaterial ?? roadMat)
+                : Level6Frost.IsActive
+                ? (Level6Frost.FloorMaterial ?? roadMat)
+                : Level5Desert.IsActive
+                ? (Level5Desert.FloorMaterial ?? roadMat)
+                : (Level4Graveyard.IsActive ? (Level4Graveyard.FloorMaterial ?? roadMat) : roadMat);
+            if (surfaceMat != null)
             {
-                mr.sharedMaterial = roadMat;
+                mr.sharedMaterial = surfaceMat;
             }
             else
             {
@@ -426,11 +482,12 @@ namespace MobControl.Level
             }
 
             mf.sharedMesh = CreateSegmentRoadMesh(pitRects);
+            if (Level9Jungle.IsActive) mr.enabled = false;   // Level 9 ocean bridge: its own deck (Level9Ocean) — the wide road would cover the sea
 
             // BoxCollider for road bed
             BoxCollider col = roadObj.AddComponent<BoxCollider>();
             col.center = new Vector3(0f, -0.1f, SEGMENT_LENGTH * 0.5f);
-            col.size = new Vector3(ROAD_WIDTH, 0.2f, SEGMENT_LENGTH);
+            col.size = new Vector3(RoadW, 0.2f, SEGMENT_LENGTH);
 
             return mf;
         }
@@ -440,9 +497,9 @@ namespace MobControl.Level
             Mesh mesh = new Mesh { name = "RoadSegmentMesh" };
             int cols = 12; // 0.5m resolution across 6m road
             int rows = 30; // 1.0m resolution along 30m length
-            float stepX = ROAD_WIDTH / cols;
+            float stepX = RoadW / cols;
             float stepZ = SEGMENT_LENGTH / rows;
-            float halfW = ROAD_WIDTH * 0.5f;
+            float halfW = RoadW * 0.5f;
 
             List<Vector3> verts = new List<Vector3>();
             List<Vector2> uvs = new List<Vector2>();
@@ -482,10 +539,10 @@ namespace MobControl.Level
                     verts.Add(new Vector3(x0, 0.002f, z1));
                     verts.Add(new Vector3(x1, 0.002f, z1));
 
-                    uvs.Add(new Vector2((x0 + halfW) / ROAD_WIDTH, z0 / 10.0f));
-                    uvs.Add(new Vector2((x1 + halfW) / ROAD_WIDTH, z0 / 10.0f));
-                    uvs.Add(new Vector2((x0 + halfW) / ROAD_WIDTH, z1 / 10.0f));
-                    uvs.Add(new Vector2((x1 + halfW) / ROAD_WIDTH, z1 / 10.0f));
+                    uvs.Add(new Vector2((x0 + halfW) / RoadW, z0 / 10.0f));
+                    uvs.Add(new Vector2((x1 + halfW) / RoadW, z0 / 10.0f));
+                    uvs.Add(new Vector2((x0 + halfW) / RoadW, z1 / 10.0f));
+                    uvs.Add(new Vector2((x1 + halfW) / RoadW, z1 / 10.0f));
 
                     tris.Add(vBase);
                     tris.Add(vBase + 2);
@@ -513,18 +570,18 @@ namespace MobControl.Level
             float centerZ = SEGMENT_LENGTH * 0.5f;
 
             // Left Horizontal Rails
-            CreateRailBeam(railRoot.transform, -GUARDRAIL_X, 0.72f, centerZ, SEGMENT_LENGTH);
-            CreateRailBeam(railRoot.transform, -GUARDRAIL_X, 0.40f, centerZ, SEGMENT_LENGTH);
+            CreateRailBeam(railRoot.transform, -RailX, 0.72f, centerZ, SEGMENT_LENGTH);
+            CreateRailBeam(railRoot.transform, -RailX, 0.40f, centerZ, SEGMENT_LENGTH);
 
             // Right Horizontal Rails
-            CreateRailBeam(railRoot.transform, GUARDRAIL_X, 0.72f, centerZ, SEGMENT_LENGTH);
-            CreateRailBeam(railRoot.transform, GUARDRAIL_X, 0.40f, centerZ, SEGMENT_LENGTH);
+            CreateRailBeam(railRoot.transform, RailX, 0.72f, centerZ, SEGMENT_LENGTH);
+            CreateRailBeam(railRoot.transform, RailX, 0.40f, centerZ, SEGMENT_LENGTH);
 
             // Posts spaced every 3.75m (8 posts per 30m segment)
             for (float z = 0f; z <= SEGMENT_LENGTH; z += 3.75f)
             {
-                CreatePostWithReflector(railRoot.transform, -GUARDRAIL_X, z, true);
-                CreatePostWithReflector(railRoot.transform, GUARDRAIL_X, z, false);
+                CreatePostWithReflector(railRoot.transform, -RailX, z, true);
+                CreatePostWithReflector(railRoot.transform, RailX, z, false);
             }
         }
 
@@ -564,7 +621,41 @@ namespace MobControl.Level
             GameObject natureRoot = new GameObject("NatureEnvironment");
             natureRoot.transform.SetParent(parent, false);
 
-            if (currentLevel == 2)
+            if (Level9Jungle.IsActive)
+            {
+                return;   // Level 9 ocean bridge: open sea on both sides (built once with the course, Level9Ocean)
+            }
+            if (Level8Citadel.IsActive)
+            {
+                Level8Citadel.BuildSegmentSides(natureRoot.transform, SEGMENT_LENGTH);   // Level 8: dark citadel wasteland
+                return;
+            }
+            if (Level7Lake.IsActive)
+            {
+                Level7Lake.BuildSegmentSides(natureRoot.transform, SEGMENT_LENGTH);   // Level 7: frozen lake
+                return;
+            }
+            if (Level6Frost.IsActive)
+            {
+                Level6Frost.BuildSegmentSides(natureRoot.transform, SEGMENT_LENGTH);   // Level 6: snow banks, pines, peaks
+                return;
+            }
+            if (Level5Desert.IsActive)
+            {
+                Level5Desert.BuildSegmentSides(natureRoot.transform, SEGMENT_LENGTH);   // Level 5: desert sand dunes & cliffs
+                return;
+            }
+            if (Level4Graveyard.IsActive)
+            {
+                Level4Graveyard.BuildSegmentSides(natureRoot.transform, SEGMENT_LENGTH);   // Level 4: graveyard banks, fence, tombstones
+                return;
+            }
+            if (Level3Bridge.IsActive)
+            {
+                CreateLevel3BridgeSides(natureRoot.transform);   // Level 3: high bridge over a river (EndlessRoadManager.Bridge.cs)
+                return;
+            }
+            if (Level1Look)
             {
                 CreateLevel2Environment(natureRoot.transform);
                 return;
@@ -580,7 +671,7 @@ namespace MobControl.Level
                 // Left Bank Nature
                 if (rockMesh != null)
                 {
-                    float rockXL = -(GUARDRAIL_X + 2.0f + Random.Range(0f, 0.5f));
+                    float rockXL = -(RailX + 2.0f + Random.Range(0f, 0.5f));
                     float rScale = Random.Range(6.0f, 8.2f);
                     SpawnMeshProp(natureRoot.transform, "CliffRock_L", rockMesh, rockMat,
                         new Vector3(rockXL, 0f, z + Random.Range(-0.5f, 0.5f)),
@@ -590,7 +681,7 @@ namespace MobControl.Level
 
                 if (treeMesh != null)
                 {
-                    float treeXL = -(GUARDRAIL_X + 3.8f + Random.Range(0f, 1.2f));
+                    float treeXL = -(RailX + 3.8f + Random.Range(0f, 1.2f));
                     float tScale = Random.Range(6.5f, 9.2f);
                     SpawnMeshProp(natureRoot.transform, "PineTree_L", treeMesh, treeMat,
                         new Vector3(treeXL, Random.Range(1.2f, 2.5f), z + Random.Range(-0.8f, 0.8f)),
@@ -601,7 +692,7 @@ namespace MobControl.Level
                 // Right Bank Nature
                 if (rockMesh != null)
                 {
-                    float rockXR = (GUARDRAIL_X + 2.0f + Random.Range(0f, 0.5f));
+                    float rockXR = (RailX + 2.0f + Random.Range(0f, 0.5f));
                     float rScale = Random.Range(6.0f, 8.2f);
                     SpawnMeshProp(natureRoot.transform, "CliffRock_R", rockMesh, rockMat,
                         new Vector3(rockXR, 0f, z + Random.Range(-0.5f, 0.5f)),
@@ -611,7 +702,7 @@ namespace MobControl.Level
 
                 if (treeMesh != null)
                 {
-                    float treeXR = (GUARDRAIL_X + 3.8f + Random.Range(0f, 1.2f));
+                    float treeXR = (RailX + 3.8f + Random.Range(0f, 1.2f));
                     float tScale = Random.Range(6.5f, 9.2f);
                     SpawnMeshProp(natureRoot.transform, "PineTree_R", treeMesh, treeMat,
                         new Vector3(treeXR, Random.Range(1.2f, 2.5f), z + Random.Range(-0.8f, 0.8f)),
@@ -626,7 +717,7 @@ namespace MobControl.Level
             GameObject verge = GameObject.CreatePrimitive(PrimitiveType.Cube);
             verge.name = isLeft ? "GrassBank_L" : "GrassBank_R";
             verge.transform.SetParent(parent, false);
-            float xCenter = isLeft ? -(GUARDRAIL_X + 18.0f) : (GUARDRAIL_X + 18.0f);
+            float xCenter = isLeft ? -(RailX + 18.0f) : (RailX + 18.0f);
             verge.transform.localPosition = new Vector3(xCenter, -0.4f, SEGMENT_LENGTH * 0.5f);
             verge.transform.localScale = new Vector3(36.0f, 0.8f, SEGMENT_LENGTH);
             SafeDestroy(verge.GetComponent<Collider>());
@@ -729,24 +820,24 @@ namespace MobControl.Level
 
                     if (heliHere && side == heliSide && slot == 1)
                     {
-                        SpawnHeliCrashSetPiece(natureRoot, new Vector3(side * (GUARDRAIL_X + 3.4f), 0f, zJit), side);
+                        SpawnHeliCrashSetPiece(natureRoot, new Vector3(side * (RailX + 3.4f), 0f, zJit), side);
                         continue;
                     }
 
                     float roll = Random.value;
-                    if (roll < 0.42f)
+                    if (roll < (MobControl.Core.MobilePerformance.Active ? 0.26f : 0.42f))   // phones: fewer high-poly wrecks
                     {
                         // Abandoned vehicle on the verge (no collider — scenery only)
                         GameObject prefab = PickRoadsideWreck();
                         float yaw = Random.Range(-28f, 28f) + (Random.value < 0.5f ? 180f : 0f);
-                        float x = side * (GUARDRAIL_X + (prefab == l2BusPrefab ? 2.6f : 2.0f) + Random.Range(0f, 0.4f));
+                        float x = side * (RailX + (prefab == l2BusPrefab ? 2.6f : 2.0f) + Random.Range(0f, 0.4f));
                         SpawnDecorWreck(natureRoot, prefab, new Vector3(x, 0f, zJit), yaw);
                     }
                     else if (rockMesh != null)
                     {
                         float rScale = Random.Range(5.2f, 7.4f);
                         SpawnMeshProp(natureRoot, side < 0 ? "CliffRock_L" : "CliffRock_R", rockMesh, rockMat,
-                            new Vector3(side * (GUARDRAIL_X + 2.0f + Random.Range(0f, 0.5f)), 0f, zJit),
+                            new Vector3(side * (RailX + 2.0f + Random.Range(0f, 0.5f)), 0f, zJit),
                             new Vector3(rScale * 0.7f, rScale, rScale * 0.7f),
                             Quaternion.Euler(0f, Random.Range(-25f, 25f), 0f));
                     }
@@ -755,7 +846,7 @@ namespace MobControl.Level
                     {
                         float tScale = Random.Range(6.5f, 9.2f);
                         SpawnMeshProp(natureRoot, side < 0 ? "PineTree_L" : "PineTree_R", treeMesh, treeMat,
-                            new Vector3(side * (GUARDRAIL_X + 4.6f + Random.Range(0f, 1.4f)), Random.Range(1.2f, 2.5f), z + Random.Range(-0.8f, 0.8f)),
+                            new Vector3(side * (RailX + 4.6f + Random.Range(0f, 1.4f)), Random.Range(1.2f, 2.5f), z + Random.Range(-0.8f, 0.8f)),
                             Vector3.one * tScale,
                             Quaternion.Euler(0f, Random.Range(0f, 360f), 0f));
                     }
@@ -797,8 +888,8 @@ namespace MobControl.Level
         private void CreateRoadVines(Transform parent)
         {
             if (l2VineMat == null) return;
-            const float edgeX = ROAD_WIDTH * 0.5f;
-            for (int i = 0; i < 4; i++)
+            float edgeX = RoadW * 0.5f;
+            for (int i = 0, vineCount = MobControl.Core.MobilePerformance.Active ? 2 : 4; i < vineCount; i++)   // phones: half the vine spheres
             {
                 int side = (i % 2 == 0) ? -1 : 1;
                 float z = Random.Range(2f, SEGMENT_LENGTH - 2f);
@@ -830,6 +921,9 @@ namespace MobControl.Level
             int step = totalSegmentsPopulated;
             totalSegmentsPopulated++;
 
+            // Level 1 ("+1 lane" mode): no wrecks / plant pods; its content rolls in on Level1Conveyor
+            if (PowerStripManager.IsActive) return;
+
             switch (GetLevel2PatternId(step))
             {
                 case 0:
@@ -853,7 +947,7 @@ namespace MobControl.Level
 
                 case 3:
                     // x2 squad gate with pods either side
-                    SpawnDestructibleMultiplierContainer(parent, new Vector3(0.0f, 1.10f, 15.0f), 2, 20);
+                    SpawnLevel2RewardBox(parent, new Vector3(0.0f, 1.10f, 15.0f), 2, 20);
                     SpawnPlantMonster(parent, new Vector3(-2.4f, 0f,  9.0f));
                     SpawnPlantMonster(parent, new Vector3( 2.4f, 0f, 22.0f));
                     break;
@@ -874,7 +968,7 @@ namespace MobControl.Level
 
                 case 6:
                     // x3 squad gate with flanking pods
-                    SpawnDestructibleMultiplierContainer(parent, new Vector3(0.0f, 1.10f, 15.0f), 3, 24);
+                    SpawnLevel2RewardBox(parent, new Vector3(0.0f, 1.10f, 15.0f), 3, 24);
                     SpawnPlantMonster(parent, new Vector3(-2.3f, 0f, 18.0f));
                     SpawnPlantMonster(parent, new Vector3( 2.3f, 0f, 18.0f));
                     break;
@@ -889,7 +983,7 @@ namespace MobControl.Level
                 case 8:
                     // x2 gate behind a pickup on the right, pod left
                     SpawnWreckBlocker(parent, l2PickupPrefab, new Vector3(2.4f, 0f, 11.0f), 172f, destructible: false);
-                    SpawnDestructibleMultiplierContainer(parent, new Vector3(0.0f, 1.10f, 20.0f), 2, 22);
+                    SpawnLevel2RewardBox(parent, new Vector3(0.0f, 1.10f, 20.0f), 2, 22);
                     SpawnPlantMonster(parent, new Vector3(-2.3f, 0f, 22.0f));
                     break;
 
@@ -901,6 +995,7 @@ namespace MobControl.Level
                     SpawnPlantMonster(parent, new Vector3( 0.0f, 0f, 23.0f));
                     break;
             }
+
         }
 
         /// <summary>
@@ -964,8 +1059,6 @@ namespace MobControl.Level
         {
             if (seg == null || seg.obstaclesRoot == null) return;
 
-            // Level 1 is now the Army Run (ArmyRunLevel builds its own gates / barrels / hordes)
-            if (ArmyRunLevel.HandlesLevel(currentLevel)) { totalSegmentsPopulated++; return; }
 
             if (currentLevel == 2)
             {
@@ -1117,11 +1210,14 @@ namespace MobControl.Level
             GameObject glowLight = new GameObject("LavaLight");
             glowLight.transform.SetParent(lavaRoot.transform, false);
             glowLight.transform.localPosition = new Vector3(0f, -0.45f, 0f);
-            Light l = glowLight.AddComponent<Light>();
-            l.type = LightType.Point;
-            l.color = new Color(1f, 0.42f, 0.05f);
-            l.range = 6.5f;
-            l.intensity = 2.4f;
+            if (!MobControl.Core.MobilePerformance.Active)   // phones: no point light (the lava material glows anyway)
+            {
+                Light l = glowLight.AddComponent<Light>();
+                l.type = LightType.Point;
+                l.color = new Color(1f, 0.42f, 0.05f);
+                l.range = 6.5f;
+                l.intensity = 2.4f;
+            }
 
             return lavaRoot;
         }
@@ -1338,6 +1434,171 @@ namespace MobControl.Level
             if (topBadgeMat != null) badgeBack.GetComponent<MeshRenderer>().sharedMaterial = topBadgeMat;
 
             return containerRoot;
+        }
+
+        // ─────────── Level 1: wooden crates instead of shipping containers ───────────
+        private const float CRATE_SIZE = 1.6f;   // fits the narrowed Level 1 gates lane
+        private GameObject woodenCratePrefab;
+        private bool woodenCrateLoaded;
+
+        /// <summary>
+        /// Swaps a gun-upgrade / squad-multiplier container's steel body for the project's WoodenBox model
+        /// (Resources/Level1/Crate). Gameplay (hit counter, DestructibleGate reward, collider) stays the same;
+        /// the hit counter and badges just move onto the crate's front face.
+        /// </summary>
+        private void ApplyWoodenCrateLook(GameObject containerRoot)
+        {
+            if (containerRoot == null) return;
+            if (!woodenCrateLoaded)
+            {
+                woodenCrateLoaded = true;
+                woodenCratePrefab = Resources.Load<GameObject>("Level1/Crate/WoodenBox");
+            }
+            if (woodenCratePrefab == null) return;
+
+            Transform root = containerRoot.transform;
+            float half = CRATE_SIZE * 0.5f;
+
+            for (int i = 0; i < root.childCount; i++)
+            {
+                Transform c = root.GetChild(i);
+                if (c.name == "ContainerBody" || c.name.StartsWith("CornerPost") || c.name == "FrontHazardStrip")
+                {
+                    c.gameObject.SetActive(false);
+                    continue;
+                }
+                // front-face items (hit counter, badge plate) → onto the crate's front
+                Vector3 lp = c.localPosition;
+                if (lp.z < -1.5f) c.localPosition = new Vector3(lp.x, lp.y - 0.05f, -(half + 0.03f + (-1.85f - lp.z)));
+                else if (lp.y > 1.5f) c.localPosition = new Vector3(lp.x, -1.10f + CRATE_SIZE + 1.0f, lp.z);   // top emblem
+            }
+
+            // Crate model: fit into a CRATE_SIZE cube, sitting on the road (root is 1.10 m above the asphalt)
+            GameObject crate = Instantiate(woodenCratePrefab, root);
+            crate.name = "WoodenCrate";
+            foreach (var col in crate.GetComponentsInChildren<Collider>(true)) SafeDestroy(col);
+            crate.transform.localRotation = Quaternion.identity;
+            crate.transform.localPosition = Vector3.zero;
+            crate.transform.localScale = Vector3.one;
+            Bounds b = new Bounds();
+            bool any = false;
+            foreach (var mf in crate.GetComponentsInChildren<MeshFilter>(true))
+            {
+                if (mf.sharedMesh == null) continue;
+                Bounds mb = mf.sharedMesh.bounds;
+                // into crate-local space
+                Vector3 cMin = crate.transform.InverseTransformPoint(mf.transform.TransformPoint(mb.min));
+                Vector3 cMax = crate.transform.InverseTransformPoint(mf.transform.TransformPoint(mb.max));
+                Bounds lb = new Bounds((cMin + cMax) * 0.5f, Vector3.zero); lb.Encapsulate(cMin); lb.Encapsulate(cMax);
+                if (!any) { b = lb; any = true; } else b.Encapsulate(lb);
+            }
+            if (any && b.size.x > 1e-4f)
+            {
+                float s = CRATE_SIZE / Mathf.Max(b.size.x, Mathf.Max(b.size.y, b.size.z));
+                crate.transform.localScale = Vector3.one * s;
+                float groundY = -1.10f;
+                crate.transform.localPosition = new Vector3(-b.center.x * s, groundY - b.min.y * s, -b.center.z * s);
+            }
+            // The FBX is imported WITHOUT materials: give it the wood material (albedo + normal map)
+            Material wood = WoodenCrateMaterial();
+            foreach (var r in crate.GetComponentsInChildren<Renderer>(true))
+            {
+                if (wood != null)
+                {
+                    var mats = new Material[Mathf.Max(1, r.sharedMaterials.Length)];
+                    for (int m = 0; m < mats.Length; m++) mats[m] = wood;
+                    r.sharedMaterials = mats;
+                }
+                r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On;
+                r.receiveShadows = true;
+            }
+
+            // collider matches the crate (bottom on the road)
+            BoxCollider box = containerRoot.GetComponent<BoxCollider>();
+            if (box != null)
+            {
+                box.size = new Vector3(CRATE_SIZE + 0.1f, CRATE_SIZE, CRATE_SIZE + 0.1f);
+                box.center = new Vector3(0f, -1.10f + CRATE_SIZE * 0.5f, 0f);
+            }
+        }
+
+        /// <summary>
+        /// One 30 m chunk of the Level 1 gates lane (right side), built on <see cref="Level1Conveyor"/>'s belt so it rolls
+        /// toward the team: big "+N" banner gates, columns of small "+1/+2" gates, wooden HP crates (gun upgrade)
+        /// and glass hero jars, by <paramref name="step"/>. step -1 = the opening chunk (+1 column only).
+        /// </summary>
+        public void PopulateLevel1Chunk(Transform parent, int step)
+        {
+            var ps = PowerStripManager.Instance;
+            if (ps == null) return;
+
+            // RIGHT lane (user design), one 30 m chunk:
+            //   ONE big barrel across the lane rolls in and STOPS in front of the team (the lane waits behind it)
+            //   → shoot it open (nothing runs out of it): the column of small gates behind it rolls in —
+            //     mostly "+1", with a red "-1" / "-2" mixed in now and then (same small gates, same line)
+            //   → the next single big barrel → another column.
+            // Barrel HP climbs: 1st quick (18–25 bullets), 2nd 150, 3rd 500, then +150 each up to 1500.
+            float cx = Level1Lanes.PLAYER_LANE_CENTER;
+            float laneW = Level1Lanes.PLAYER_LANE_MAX - Level1Lanes.PLAYER_LANE_MIN - 0.2f;
+            int s = Mathf.Max(0, step);
+            if (step < 0) l1BarrelCount = 0;   // new level
+
+            L1Barrel(parent, cx, 1.2f, laneW);
+            int n1 = step < 0 ? 6 : Random.Range(6, 11);                           // uneven columns: 6–10 gates
+            ps.AddColumn(parent, cx, 4.2f, 4.2f + (n1 - 1) * 1.6f + 0.01f, s, step >= 0);
+            L1Barrel(parent, cx, 21.5f, laneW);
+            ps.AddColumn(parent, cx, 24.2f, 28.9f, s, step >= 0 || l1BarrelCount > 1);
+        }
+
+        private int l1BarrelCount;
+
+        /// <summary>Next barrel of the level, HP = bullets needed: 18–25, 150, 500, then +150 each (max 1500).</summary>
+        private void L1Barrel(Transform parent, float x, float z, float length)
+        {
+            int n = ++l1BarrelCount;
+            int bullets;
+            // user: too easy — 1st quick, 2nd 150, 3rd 500, then +150 each (650, 800, …) up to 1500
+            if (n == 1) bullets = Random.Range(18, 26);
+            else if (n == 2) bullets = 150;
+            else bullets = Mathf.Min(1500, 500 + (n - 3) * 150);
+            Level1Barrel.Build(parent, new Vector3(x, 0f, z), bullets, 0, true, false, length);
+        }
+
+        /// <summary>Wooden crate with an HP counter: shoot it open for a gun upgrade (the ad's barrels).</summary>
+        private void Level1Crate(Transform parent, Vector3 localPos, int hp)
+        {
+            GameObject c = SpawnGunUpgradeContainer(parent, localPos, hp);
+            ApplyWoodenCrateLook(c);
+        }
+
+        private Material woodenCrateMat;
+
+        private Material WoodenCrateMaterial()
+        {
+            if (woodenCrateMat != null) return woodenCrateMat;
+            woodenCrateMat = Resources.Load<Material>("Level1/Crate/M_WoodenBox");
+            if (woodenCrateMat == null)
+            {
+                Texture2D albedo = Resources.Load<Texture2D>("Level1/Crate/WoodenBox_Albedo");
+                if (albedo == null) return null;
+                var probe = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                woodenCrateMat = new Material(probe.GetComponent<MeshRenderer>().sharedMaterial) { name = "M_WoodenBox_Runtime" };
+                SafeDestroy(probe);
+                woodenCrateMat.mainTexture = albedo;
+                woodenCrateMat.color = Color.white;
+                woodenCrateMat.SetFloat("_Glossiness", 0.3f);
+            }
+            return woodenCrateMat;
+        }
+
+        /// <summary>
+        /// Level 2 layout box slot. On Level 1 ("+1 lane" mode) the old ×2 / ×3 squad-multiplier containers are gone:
+        /// the slot becomes a wooden gun-upgrade crate (squad growth comes only from the +1 gates).
+        /// </summary>
+        private GameObject SpawnLevel2RewardBox(Transform parent, Vector3 localPos, int multiplier, int health)
+        {
+            if (PowerStripManager.IsActive) return SpawnGunUpgradeContainer(parent, localPos, health);
+            return SpawnDestructibleMultiplierContainer(parent, localPos, multiplier, health);
         }
 
         private static Material LoadTransparentMaterial(string texRelativePath, string matName)

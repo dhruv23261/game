@@ -2,7 +2,7 @@ using UnityEditor;
 using UnityEngine;
 
 /// <summary>
-/// Mobile-friendly import settings for Resources/Audio/AAA:
+/// Mobile-friendly import settings for Resources/Audio/AAA and Resources/Audio/Casual:
 /// - music_*  : streamed from disk, Vorbis (low memory, no load hitch)
 /// - jingles  : compressed in memory, Vorbis
 /// - SFX      : decompressed on load (zero-latency playback for rapid gunfire), mono, ADPCM
@@ -11,7 +11,8 @@ public class AAAAudioImportSettings : AssetPostprocessor
 {
     private void OnPreprocessAudio()
     {
-        if (!assetPath.Replace('\\', '/').Contains("Resources/Audio/AAA/")) return;
+        string p = assetPath.Replace('\\', '/');
+        if (!p.Contains("Resources/Audio/AAA/") && !p.Contains("Resources/Audio/Casual/") && !p.Contains("Resources/Audio/CasualB/")) return;
 
         var importer = (AudioImporter)assetImporter;
         string file = System.IO.Path.GetFileNameWithoutExtension(assetPath);

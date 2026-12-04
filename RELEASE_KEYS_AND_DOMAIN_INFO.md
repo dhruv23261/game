@@ -15,9 +15,9 @@
 ## 2. Android Production Release Keystore
 - **Keystore File Path:** `unity/Builds/Signing/zombierage_release.keystore`
 - **Keystore Format:** PKCS12
-- **Keystore Password:** `ZombieRage2026!SecureKey`
+- **Keystore Password:** (not stored in git — see unity/Builds/Signing/signing.local on the build PC)
 - **Key Alias:** `zombierage`
-- **Key Password:** `ZombieRage2026!SecureKey`
+- **Key Password:** (not stored in git — see unity/Builds/Signing/signing.local on the build PC)
 - **Validity:** 10,000 Days (Valid until 2054 - compliant with Google Play requirement)
 
 ---
@@ -50,3 +50,14 @@ Use these for Google Play Console, Firebase, Google Sign-in, and App Links verif
 5. Fill release notes: `Initial release v1.0.0 with full dynamic levels, battle road, shop, and offline reward mechanics.`
 6. Click **Save** and **Review Release**, then **Start rollout to Production**.
 
+
+---
+
+## 5. Google AdMob (Android)
+- **App name:** Zombie Rage (Android, not yet linked to a store). NEW AdMob account since 4 Dec 2026 (the old account's IDs were replaced everywhere)
+- **App ID:** `ca-app-pub-9747862202619859~5254668316`
+- **Interstitial ad unit** ("Interstitial - Level End"): `ca-app-pub-9747862202619859/4871524932`
+- **Rewarded ad unit** ("Rewarded - 3x Coins"): `ca-app-pub-9747862202619859/2053789905`
+- **Banner ad unit** ("Banner - Home Top"): `ca-app-pub-9747862202619859/9664239505`
+- Also stored in `unity/Assets/Scripts/Ads/AdManager.cs`. While `testMode` is on, Google's sample unit IDs are used instead.
+- SDK: Google Mobile Ads Unity 11.7.0 via OpenUPM (unity/Packages/manifest.json). Placements live in unity/Assets/Scripts/UI/ZombieRunnerUIManager.Ads.cs.

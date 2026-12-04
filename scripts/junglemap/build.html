@@ -1,0 +1,176 @@
+<!doctype html>
+<html><body>
+<pre id="out"></pre>
+<script>
+// Builds the World 2 "Lost Jungle City" map sprites from the asset pack (render via build.sh).
+// 1. Finds where each transparent crop sits on the flattened reference map (template match).
+// 2. Writes: map 1152x2048, blurred backdrop, edge extensions, node variants (done/open/locked),
+//    the FOREST button (CITY button with its text removed, mirrored).
+const W = 944, H = 1665, OW = 1152, OH = 2048;
+const crops = {
+  n1: ['levels/level_1_with_stars.png', 133, 1235], n2: ['levels/level_2_with_stars.png', 163, 1072],
+  n3: ['levels/level_3_with_stars.png', 238, 925], n4: ['levels/level_4_with_stars.png', 449, 868],
+  n5: ['levels/level_5_with_stars.png', 611, 925], n6: ['levels/level_6_with_stars.png', 645, 790],
+  n7: ['levels/level_7_with_stars.png', 694, 668], back: ['ui/back_button.png', 77, 72],
+  city: ['ui/city_button.png', 728, 1560], boss: ['ui/boss_badge_and_label.png', 790, 330],
+  title: ['ui/level_map_title.png', 475, 51], sign: ['ui/lost_jungle_city_sign.png', 459, 172],
+};
+const load = s => new Promise(r => { const i = new Image(); i.onload = () => r(i); i.src = s; });
+const cv = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+const px = img => { const c = cv(img.width, img.height), g = c.getContext('2d'); g.drawImage(img, 0, 0); return g.getImageData(0, 0, c.width, c.height); };
+const out = {}, files = {};
+
+(async () => {
+  const ref = await load('reference/full_level_map_reference.png');
+  const R = px(ref).data;
+  for (const k in crops) {
+    const [src, cx, cy] = crops[k];
+    const im = await load(src), D = px(im).data, w = im.width, h = im.height;
+    const pts = [];
+    for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) { const i = (y * w + x) * 4; if (D[i + 3] > 240) pts.push(x, y, D[i], D[i + 1], D[i + 2]); }
+    let best = 1e18, bx = 0, by = 0;
+    const x0 = Math.round(cx - w / 2), y0 = Math.round(cy - h / 2);
+    for (let oy = y0 - 50; oy <= y0 + 50; oy++) for (let ox = x0 - 50; ox <= x0 + 50; ox++) {
+      let s = 0;
+      for (let p = 0; p < pts.length && s < best; p += 5) {
+        const X = ox + pts[p], Y = oy + pts[p + 1];
+        if (X < 0 || Y < 0 || X >= W || Y >= H) { s += 3e5; continue; }
+        const i = (Y * W + X) * 4, a = R[i] - pts[p + 2], b = R[i + 1] - pts[p + 3], c = R[i + 2] - pts[p + 4];
+        s += a * a + b * b + c * c;
+      }
+      if (s < best) { best = s; bx = ox; by = oy; }
+    }
+    // normalised rect, y up: [xmin, ymin, xmax, ymax]
+    out[k] = { x: bx, y: by, w, h, rect: [bx / W, 1 - (by + h) / H, (bx + w) / W, 1 - by / H].map(v => +v.toFixed(4)), err: Math.round(best / (pts.length / 5)) };
+  }
+
+  // Map, upscaled to the game's 1152x2048 map size
+  const map = cv(OW, OH), mg = map.getContext('2d');
+  mg.imageSmoothingQuality = 'high'; mg.drawImage(ref, 0, 0, OW, OH);
+  files.Menu_JungleMap = map;
+
+  // "Clean" map: every painted UI piece (back button, title, sign, CITY button, boss badge, level nodes)
+  // filled in from the jungle around it. Only used for the edge extensions + backdrop, so tall / wide screens
+  // never show a mirrored copy of a button or the title.
+  const clean = cv(OW, OH), cg0 = clean.getContext('2d');
+  {
+    const sx = OW / W, sy = OH / H;
+    // hard mask: any pixel of a UI crop (even its faint outline / glow), dilated ~9 px
+    const mask = cv(OW, OH), mk = mask.getContext('2d');
+    for (const k in crops) {
+      const o = out[k], im = await load(k === 'n7' ? 'levels/level_6_with_stars.png' : crops[k][0]);   // n7 = rebuilt from node 6
+      for (let dy = -9; dy <= 9; dy += 3) for (let dx = -9; dx <= 9; dx += 3)
+        if (dx * dx + dy * dy <= 81) mk.drawImage(im, o.x * sx + dx, o.y * sy + dy, o.w * sx, o.h * sy);
+    }
+    // the pack crops miss a few soft edges (title stroke, boss horns + label, node 7 stars): box them too
+    mk.fillStyle = "#000";
+    for (const [x0, y0, x1, y1] of [[345, 12, 818, 112], [862, 278, 1072, 515], [788, 762, 908, 818]]) mk.fillRect(x0, y0, x1 - x0, y1 - y0);
+    const mD = mk.getImageData(0, 0, OW, OH).data;
+    const holes = cv(OW, OH), hg = holes.getContext('2d');
+    hg.drawImage(map, 0, 0);
+    const hI = hg.getImageData(0, 0, OW, OH), hD = hI.data;
+    for (let i = 3; i < hD.length; i += 4) if (mD[i] > 8) hD[i] = 0;
+    hg.putImageData(hI, 0, 0);
+    // pull-push fill: halve down to a few pixels (alpha-weighted averages), then paint each coarser level
+    // underneath the finer one, so every hole takes the colours of the jungle around it
+    const lv = [holes];
+    while (lv[lv.length - 1].width > 4) {
+      const p = lv[lv.length - 1], c = cv(Math.max(1, p.width >> 1), Math.max(1, p.height >> 1)), g = c.getContext('2d');
+      g.imageSmoothingQuality = 'high'; g.drawImage(p, 0, 0, c.width, c.height); lv.push(c);
+    }
+    { const top = lv[lv.length - 1].getContext('2d'); top.globalCompositeOperation = 'destination-over'; top.fillStyle = 'rgb(18,48,34)'; top.fillRect(0, 0, 64, 64); }
+    for (let i = lv.length - 2; i >= 0; i--) {
+      const g = lv[i].getContext('2d'); g.globalCompositeOperation = 'destination-over'; g.imageSmoothingQuality = 'high';
+      g.drawImage(lv[i + 1], 0, 0, lv[i].width, lv[i].height); g.globalCompositeOperation = 'source-over';
+    }
+    cg0.drawImage(holes, 0, 0);
+  }
+  files.Menu_JungleMap_Clean = clean;
+
+  // Backdrop (blurred, small) for side/top bars on unusual aspect ratios
+  const bd = cv(360, 640), bg = bd.getContext('2d');
+  bg.filter = 'blur(6px) brightness(0.7)'; bg.drawImage(clean, -20, -20, 400, 680);
+  files.Menu_JungleMap_Backdrop = bd;
+
+  // Edge extensions: mirrored edge strips, softened and darkening away from the map
+  const ext = (name, w, h, draw, grad) => {
+    const c = cv(w, h), g = c.getContext('2d');
+    g.filter = 'blur(7px)'; g.save(); draw(g); g.restore(); g.filter = 'none';
+    const gr = g.createLinearGradient(...grad); gr.addColorStop(0, 'rgba(6,20,12,0)'); gr.addColorStop(1, 'rgba(6,20,12,0.8)');
+    g.fillStyle = gr; g.fillRect(0, 0, w, h); files[name] = c;
+  };
+  // (from the clean map; 384 tall so even 9:21 phones are covered)
+  const EH = 384;
+  ext('Menu_JungleMap_ExtTop', OW, EH, g => { g.translate(0, EH); g.scale(1, -1); g.drawImage(clean, 0, 0, OW, EH, 0, 0, OW, EH); }, [0, EH, 0, 0]);
+  ext('Menu_JungleMap_ExtBottom', OW, EH, g => { g.translate(0, EH); g.scale(1, -1); g.drawImage(clean, 0, OH - EH, OW, EH, 0, 0, OW, EH); }, [0, 0, 0, EH]);
+  ext('Menu_JungleMap_ExtLeft', 256, OH, g => { g.translate(256, 0); g.scale(-1, 1); g.drawImage(clean, 0, 0, 256, OH, 0, 0, 256, OH); }, [256, 0, 0, 0]);
+  ext('Menu_JungleMap_ExtRight', 256, OH, g => { g.translate(256, 0); g.scale(-1, 1); g.drawImage(clean, OW - 256, 0, 256, OH, 0, 0, 256, OH); }, [0, 0, 256, 0]);
+
+  // The pack's level 7 crop lost its stars: rebuild it from the reference using node 6's outline
+  // as the mask, aligned on the blue disc centres.
+  const blueC = (img) => { const D = px(img).data; let sx = 0, sy = 0, c = 0;
+    for (let y = 0; y < img.height; y++) for (let x = 0; x < img.width; x++) { const i = (y * img.width + x) * 4;
+      if (D[i + 3] > 200 && D[i + 2] > 150 && D[i + 2] > D[i] + 60) { sx += x; sy += y; c++; } }
+    return [sx / c, sy / c]; };
+  const nodeImg = {};
+  for (let n = 1; n <= 7; n++) nodeImg[n] = await load(`levels/level_${n}_with_stars.png`);
+  {
+    const m6 = nodeImg[6], c6 = blueC(m6), c7 = blueC(nodeImg[7]);
+    const cx7 = out.n7.x + c7[0], cy7 = out.n7.y + c7[1];
+    const ox = Math.round(cx7 - c6[0]), oy = Math.round(cy7 - c6[1]);
+    const c = cv(m6.width, m6.height), g = c.getContext('2d');
+    g.drawImage(m6, 0, 0); g.globalCompositeOperation = 'source-in'; g.drawImage(ref, -ox, -oy);
+    nodeImg[7] = c;
+    out.n7 = { x: ox, y: oy, w: c.width, h: c.height, rect: [ox / W, 1 - (oy + c.height) / H, (ox + c.width) / W, 1 - oy / H].map(v => +v.toFixed(4)), rebuilt: true };
+  }
+  for (const k of ['n1','n2','n3','n4','n5','n6','n7']) { const o = out[k], im = nodeImg[+k[1]], bc = blueC(im);
+    o.disc = [(o.x + bc[0]) / W, 1 - (o.y + bc[1]) / H].map(v => +v.toFixed(4)); }
+
+  // Node variants. Stars = warm yellow pixels in the top part of the crop.
+  for (let n = 1; n <= 7; n++) {
+    const im = nodeImg[n], w = im.width, h = im.height;
+    const done = cv(w * 2, h * 2), dg = done.getContext('2d'); dg.imageSmoothingQuality = 'high'; dg.drawImage(im, 0, 0, w * 2, h * 2);
+    files[`Jungle_Node_${n}`] = done;
+    for (const locked of [false, true]) {
+      const c = cv(w * 2, h * 2), g = c.getContext('2d'); g.drawImage(done, 0, 0);
+      const id = g.getImageData(0, 0, c.width, c.height), d = id.data;
+      for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) {
+        const i = (y * c.width + x) * 4; if (!d[i + 3]) continue;
+        const r = d[i], gg = d[i + 1], b = d[i + 2], lum = 0.3 * r + 0.59 * gg + 0.11 * b;
+        const star = y < c.height * 0.46 && r > 140 && r - b > 45;   // gold star body
+        if (star) { const v = 70 + lum * 0.28; d[i] = v; d[i + 1] = v + 6; d[i + 2] = v + 16; continue; }
+        if (locked && !(r > 215 && gg > 215 && b > 215)) {                      // grey the disc, keep the white number
+          const v = lum * 0.85 + 18; d[i] = v; d[i + 1] = v + 4; d[i + 2] = v + 10;
+        }
+      }
+      g.putImageData(id, 0, 0);
+      files[`Jungle_Node_${n}_${locked ? 'Locked' : 'Open'}`] = c;
+    }
+  }
+
+  // Buttons: CITY as-is; FOREST = CITY with the word painted out, mirrored (arrow points left)
+  const city = await load('ui/city_button.png');
+  const cc = cv(city.width * 2, city.height * 2), cg = cc.getContext('2d'); cg.imageSmoothingQuality = 'high'; cg.drawImage(city, 0, 0, cc.width, cc.height);
+  files.Jungle_Btn_City = cc;
+  for (const [k, src] of [['Jungle_Btn_Back', 'ui/back_button.png'], ['Jungle_Boss', 'ui/boss_badge_and_label.png']]) {
+    const im = await load(src), c = cv(im.width * 2, im.height * 2), g = c.getContext('2d');
+    g.imageSmoothingQuality = 'high'; g.drawImage(im, 0, 0, c.width, c.height); files[k] = c; }
+  const bl = cv(cc.width, cc.height), blg = bl.getContext('2d'); blg.drawImage(cc, 0, 0);
+  const id = blg.getImageData(0, 0, bl.width, bl.height), d = id.data, bw = bl.width;
+  const srcX = Math.round(bw * 0.13), x1 = Math.round(bw * 0.17), x2 = Math.round(bw * 0.70);
+  for (let y = 0; y < bl.height; y++) {
+    const s = (y * bw + srcX) * 4;
+    if (d[s + 3] < 250) continue;
+    for (let x = x1; x < x2; x++) { const i = (y * bw + x) * 4; if (d[i + 3] < 250) continue; d[i] = d[s]; d[i + 1] = d[s + 1]; d[i + 2] = d[s + 2]; }
+  }
+  blg.putImageData(id, 0, 0);
+  const fo = cv(bl.width, bl.height), fg = fo.getContext('2d'); fg.translate(bl.width, 0); fg.scale(-1, 1); fg.drawImage(bl, 0, 0);
+  files.Jungle_Btn_Blank = fo;
+
+  out.files = {};
+  for (const k in files) out.files[k] = files[k].toDataURL('image/png');
+  document.getElementById('out').textContent = JSON.stringify(out);
+  document.title = 'done';
+})();
+</script>
+</body></html>

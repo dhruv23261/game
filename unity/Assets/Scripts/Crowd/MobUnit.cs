@@ -33,6 +33,7 @@ namespace MobControl.Crowd
         [SerializeField] private WorldHealthBar healthBar;
 
         private int currentHealth;
+        private float nextObstacleCheck, dodgeSteer;   // throttled obstacle steering (see Update)
         private Rigidbody rb;
         private Animator animator;
         private bool isDead = false;
@@ -50,6 +51,22 @@ namespace MobControl.Crowd
         private Vector3 initialBaseScale = Vector3.one;
         private bool hasCachedBaseScale = false;
         private static readonly WaitForSeconds s_hitFlashWait = new WaitForSeconds(0.08f);
+        // Animator parameter hashes (string lookups every frame per unit were wasted work)
+        private static readonly int H_IS_MOVING = Animator.StringToHash("isMoving");
+        private static readonly int H_IS_ATTACKING = Animator.StringToHash("isAttacking");
+        private static readonly int H_ATTACK_TRIGGER = Animator.StringToHash("attackTrigger");
+        // squad allies carry a MobUnit too; looked up once instead of GetComponent every frame
+        private PlayerSquadAlly cachedAlly;
+        private bool IsSquadAlly
+        {
+            get
+            {
+                if (cachedAlly != null) return true;
+                if (team != MobTeam.Player) return false;   // zombies (the many units) are never allies: no lookup at all
+                cachedAlly = GetComponent<PlayerSquadAlly>();
+                return cachedAlly != null;
+            }
+        }
 
         public MobTeam Team { get => team; set => team = value; }
         public void SetTeam(MobTeam newTeam) => team = newTeam;
@@ -105,8 +122,14 @@ namespace MobControl.Crowd
             chibiAnimator = GetComponent<ChibiZombieAnimator>();
         }
 
+        /// <summary>Every enabled unit (blasts walk this list instead of searching the scene).</summary>
+        public static readonly System.Collections.Generic.List<MobUnit> Active = new System.Collections.Generic.List<MobUnit>(64);
+
+        private void OnDisable() => Active.Remove(this);
+
         private void OnEnable()
         {
+            if (!Active.Contains(this)) Active.Add(this);
             if (hasCachedBaseScale)
             {
                 transform.localScale = initialBaseScale;
@@ -130,8 +153,8 @@ namespace MobControl.Crowd
 
             if (animator != null)
             {
-                animator.SetBool("isAttacking", false);
-                animator.SetBool("isMoving", true);
+                animator.SetBool(H_IS_ATTACKING, false);
+                animator.SetBool(H_IS_MOVING, true);
             }
         }
 
@@ -143,7 +166,7 @@ namespace MobControl.Crowd
             if (isDead) return;
 
             // If attached to the Player Runner or an Ally, let PlayerRunnerController / PlayerSquadAlly handle movement exclusively
-            if (runnerController != null || GetComponent<MobControl.Combat.PlayerSquadAlly>() != null) return;
+            if (runnerController != null || IsSquadAlly) return;
 
             // Combat / Biting logic
             if (isAttacking)
@@ -155,7 +178,7 @@ namespace MobControl.Crowd
                         // Player defeated, stop attacking
                         isAttacking = false;
                         targetPlayer = null;
-                        if (animator != null) animator.SetBool("isAttacking", false);
+                        if (animator != null) animator.SetBool(H_IS_ATTACKING, false);
                         return;
                     }
 
@@ -168,7 +191,7 @@ namespace MobControl.Crowd
                     {
                         isAttacking = false;
                         targetPlayer = null;
-                        if (animator != null) animator.SetBool("isAttacking", false);
+                        if (animator != null) animator.SetBool(H_IS_ATTACKING, false);
                     }
                     else
                     {
@@ -193,7 +216,7 @@ namespace MobControl.Crowd
                         // Target defeated, resume walking forward!
                         isAttacking = false;
                         targetEnemy = null;
-                        if (animator != null) animator.SetBool("isAttacking", false);
+                        if (animator != null) animator.SetBool(H_IS_ATTACKING, false);
                         return;
                     }
 
@@ -208,16 +231,18 @@ namespace MobControl.Crowd
                 else
                 {
                     isAttacking = false;
-                    if (animator != null) animator.SetBool("isAttacking", false);
+                    if (animator != null) animator.SetBool(H_IS_ATTACKING, false);
                 }
             }
 
             // Zombie AI (Sight Detection, Gate Barrier & Direct Player Tracking)
             if (team == MobTeam.Enemy)
             {
-                if (ZombieRunnerUIManager.Instance != null && !ZombieRunnerUIManager.Instance.IsGameActive)
+                // also hold still until the first swipe: a pre-placed horde stands in its lines, then marches in
+                if (ZombieRunnerUIManager.Instance != null &&
+                    (!ZombieRunnerUIManager.Instance.IsGameActive || ZombieRunnerUIManager.Instance.IsWaitingForFirstSwipe) || HordeCrowd.Frozen)
                 {
-                    if (animator != null) animator.SetBool("isMoving", false);
+                    if (animator != null) animator.SetBool(H_IS_MOVING, false);
                     return;
                 }
 
@@ -273,7 +298,7 @@ namespace MobControl.Crowd
                         Quaternion chaseRot = Quaternion.LookRotation(toPlayerDir, Vector3.up);
                         transform.rotation = Quaternion.Slerp(transform.rotation, chaseRot, Time.deltaTime * 10.0f);
                         transform.position += toPlayerDir * (chaseSpeed * Time.deltaTime);
-                        if (animator != null) animator.SetBool("isMoving", true);
+                        if (animator != null) animator.SetBool(H_IS_MOVING, true);
                         return;
                     }
 
@@ -308,24 +333,32 @@ namespace MobControl.Crowd
                     }
 
                     // Dynamic Obstacle Steer: if an obstacle/container is directly in front, steer around it along X
+                    // phones: the sphere cast (+ name/GetComponentInParent checks on whatever it hits, usually another
+                    // zombie) ran every frame for every zombie; now 5x a second per zombie, and never on the arena levels
+                    // (2–4), which have no road obstacles at all
                     float stepDist = currentSpeed * Time.deltaTime;
-                    Vector3 checkOrigin = transform.position + Vector3.up * 0.5f;
-                    if (Physics.SphereCast(checkOrigin, 0.28f, moveDir, out RaycastHit obsHit, stepDist + 0.35f, ~0, QueryTriggerInteraction.Ignore))
+                    if (!EndlessRoadManager.ArenaMode && Time.time >= nextObstacleCheck)
                     {
-                        if (obsHit.collider != null && !obsHit.collider.transform.IsChildOf(transform) && obsHit.collider.gameObject != gameObject)
+                        nextObstacleCheck = Time.time + 0.2f + Random.value * 0.05f;
+                        dodgeSteer = 0f;
+                        Vector3 checkOrigin = transform.position + Vector3.up * 0.5f;
+                        if (Physics.SphereCast(checkOrigin, 0.28f, moveDir, out RaycastHit obsHit, stepDist + 0.9f, ~0, QueryTriggerInteraction.Ignore))
                         {
-                            if (obsHit.collider.GetComponentInParent<MobControl.Level.RoadObstacle>() != null ||
-                                obsHit.collider.name.Contains("Obstacle") ||
-                                obsHit.collider.name.Contains("Container") ||
-                                obsHit.collider.name.Contains("Barricade"))
+                            var hc = obsHit.collider;
+                            if (hc != null && !hc.transform.IsChildOf(transform) && hc.gameObject != gameObject && hc.GetComponentInParent<MobUnit>() == null)
                             {
-                                // Steer left or right towards open road corridor, never freezing
-                                float dodgeSign = (transform.position.x >= obsHit.collider.bounds.center.x) ? 1.0f : -1.0f;
-                                if (Mathf.Abs(transform.position.x) > 2.5f) dodgeSign = -Mathf.Sign(transform.position.x); // Keep inside road
-                                moveDir = new Vector3(dodgeSign * 0.7f, 0f, -0.7f).normalized;
+                                string hn = hc.name;
+                                if (hc.GetComponentInParent<MobControl.Level.RoadObstacle>() != null ||
+                                    hn.Contains("Obstacle") || hn.Contains("Container") || hn.Contains("Barricade"))
+                                {
+                                    // Steer left or right towards open road corridor, never freezing
+                                    dodgeSteer = (transform.position.x >= hc.bounds.center.x) ? 1.0f : -1.0f;
+                                    if (Mathf.Abs(transform.position.x) > 2.5f) dodgeSteer = -Mathf.Sign(transform.position.x); // Keep inside road
+                                }
                             }
                         }
                     }
+                    if (dodgeSteer != 0f) moveDir = new Vector3(dodgeSteer * 0.7f, 0f, -0.7f).normalized;
 
                     // Enforce strictly negative Z movement direction (towards player)
                     if (moveDir.z >= 0f) moveDir.z = -0.1f;
@@ -336,7 +369,7 @@ namespace MobControl.Crowd
                     transform.rotation = Quaternion.Slerp(transform.rotation, targetRot, Time.deltaTime * 14.0f);
 
                     transform.position += moveDir * (currentSpeed * Time.deltaTime);
-                    if (animator != null) animator.SetBool("isMoving", true);
+                    if (animator != null) animator.SetBool(H_IS_MOVING, true);
                     return;
                 }
                 else
@@ -350,7 +383,7 @@ namespace MobControl.Crowd
                     Quaternion targetRot = Quaternion.LookRotation(Vector3.back, Vector3.up);
                     transform.rotation = Quaternion.Slerp(transform.rotation, targetRot, Time.deltaTime * 10.0f);
                     transform.position += Vector3.back * (fallbackSpeed * Time.deltaTime);
-                    if (animator != null) animator.SetBool("isMoving", true);
+                    if (animator != null) animator.SetBool(H_IS_MOVING, true);
                     return;
                 }
             }
@@ -358,11 +391,11 @@ namespace MobControl.Crowd
             {
                 if (CheckBlockedByGate())
                 {
-                    if (animator != null) animator.SetBool("isMoving", false);
+                    if (animator != null) animator.SetBool(H_IS_MOVING, false);
                     return;
                 }
 
-                if (animator != null) animator.SetBool("isMoving", true);
+                if (animator != null) animator.SetBool(H_IS_MOVING, true);
                 transform.Translate(Vector3.forward * moveSpeed * Time.deltaTime, Space.World);
             }
         }
@@ -377,8 +410,8 @@ namespace MobControl.Crowd
 
             if (animator != null)
             {
-                animator.SetBool("isAttacking", true);
-                animator.SetTrigger("attackTrigger");
+                animator.SetBool(H_IS_ATTACKING, true);
+                animator.SetTrigger(H_ATTACK_TRIGGER);
             }
 
             if (team == MobTeam.Enemy && MobControl.Audio.ZombieSoundManager.Instance != null)
@@ -391,8 +424,8 @@ namespace MobControl.Crowd
         {
             if (animator != null)
             {
-                animator.SetTrigger("attackTrigger");
-                animator.SetBool("isAttacking", true);
+                animator.SetTrigger(H_ATTACK_TRIGGER);
+                animator.SetBool(H_IS_ATTACKING, true);
             }
 
             if (targetPlayer != null && !targetPlayer.IsDead)
@@ -406,8 +439,8 @@ namespace MobControl.Crowd
         {
             if (animator != null)
             {
-                animator.SetTrigger("attackTrigger");
-                animator.SetBool("isAttacking", true);
+                animator.SetTrigger(H_ATTACK_TRIGGER);
+                animator.SetBool(H_IS_ATTACKING, true);
             }
 
             if (targetEnemy != null)
@@ -551,6 +584,11 @@ namespace MobControl.Crowd
 
             OnMobDied?.Invoke(this);
 
+            // Mob-Control-style pop burst in team colour
+            PopPuffFx.Emit(transform.position + Vector3.up * 0.9f,
+                           team == MobTeam.Enemy ? PopPuffFx.ZombieGreen : PopPuffFx.AllyBlue,
+                           maxHealth >= 30 ? 2f : 1f);
+
             if (team == MobTeam.Enemy && MobControl.Audio.ZombieSoundManager.Instance != null)
             {
                 bool isBoss = maxHealth >= 30 || gameObject.name.Contains("Boss");
@@ -593,7 +631,7 @@ namespace MobControl.Crowd
                 {
                     isAttacking = true;
                     targetEnemy = otherMob;
-                    if (animator != null) animator.SetBool("isAttacking", true);
+                    if (animator != null) animator.SetBool(H_IS_ATTACKING, true);
                 }
             }
 

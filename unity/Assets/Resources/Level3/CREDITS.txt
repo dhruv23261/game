@@ -1,0 +1,11 @@
+Level 3 models (Sketchfab, Creative Commons Attribution 4.0 - https://creativecommons.org/licenses/by/4.0/)
+Converted, simplified and resized for mobile with game/scripts/mixamo/glb_to_lite_obj.js.
+
+- "Merlin MK2 Helicopter" by sudreyskr - https://sketchfab.com/3d-models/merlin-mk2-helicopter-c8d2dac8bf544d1ea8d81b15bdb24ed4
+  (Helicopter/: triangles reduced to 20 %, textures 4096 -> 1024, base colour only)
+- "Sandbags" by Evan (https://sketchfab.com/Evanz) - https://sketchfab.com/3d-models/sandbags-8cda4370170746d393aa311a7c080c50
+  (Sandbags/: one bag taken out of the set, textures 2048 -> 1024)
+- "Car.animation" by jitin8573 - https://sketchfab.com/3d-models/caranimation-94309c6c6c2f42b998f138526df39d3e
+  (Bridge/: only the suspension bridge towers, main cables and hangers; the car and the deck were left out; triangles halved)
+- Level3/BrokenDeck: generated with Meshy (user's account) for this game, text-to-3D; no third-party credit needed.
+- Level4/Crusher, Conveyor, Wall: generated with Meshy (user's account) for this game.

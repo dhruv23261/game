@@ -40,6 +40,18 @@ namespace MobControl.Combat
         private Animator anim;
 
         private float walkPhase = 0f;
+        private float fireKick;
+        private bool animDesynced;
+
+        /// <summary>Level 1 "march and shoot": slower, steadier stride and a lighter bob than the sprint (1 = default).</summary>
+        public static float StrideRateScale = 1f, BobScale = 1f;
+        /// <summary>Animator playback speed for the run-and-shoot clip (Level 1 marches).</summary>
+        public static float AnimSpeedScale = 1f;
+        /// <summary>Level 2 after the stop line: the whole squad stands still and shoots (no walk / march cycle).</summary>
+        public static bool HoldStill;
+        private static readonly int H_IS_MOVING = Animator.StringToHash("isMoving");
+        private int animMovingState = -1;
+        private float nextAnimSearch, nextAnimResync;
         private float walkWeight = 0f;
 
         private Vector3 initialVisualPos;
@@ -50,6 +62,7 @@ namespace MobControl.Combat
         private float lastX = 0f;
         private float weaponRecoilZ = 0f;
         private Light muzzleFlashLight;
+        private static Material s_flashMat;
         private GameObject muzzleFlashVisual;
 
         public bool IsMoving
@@ -63,6 +76,7 @@ namespace MobControl.Combat
                 }
                 if (runner == null || runner.IsDead) return false;
                 if (runner.IsBlocked) return false;
+                if (HoldStill) return false;
 
                 // 1. In stationary runner mode, the character runs forward in place as the road moves
                 if (MobControl.Level.EndlessRoadManager.Instance != null && MobControl.Level.EndlessRoadManager.Instance.IsMoving)
@@ -115,6 +129,9 @@ namespace MobControl.Combat
                 muzzleFlashLight.intensity = 0f;
                 muzzleFlashLight.enabled = false;
 
+                // point light stays OFF: with a whole squad firing, dozens of these lit the helmets up like bulbs
+                muzzleFlashLight.range = 0f;
+
                 // Subtle realistic golden muzzle burst spark
                 muzzleFlashVisual = GameObject.CreatePrimitive(PrimitiveType.Sphere);
                 muzzleFlashVisual.name = "FlashBurst_Visual";
@@ -123,17 +140,27 @@ namespace MobControl.Combat
                 Collider fc = muzzleFlashVisual.GetComponent<Collider>();
                 if (fc != null) Destroy(fc);
 
-                Shader flashShader = Shader.Find("Sprites/Default") ?? Shader.Find("Standard");
-                Material flashMat = new Material(flashShader);
-                flashMat.color = new Color(1.0f, 0.92f, 0.40f, 0.95f);
+                // one shared material for every soldier's flash (was a new one per soldier: no batching, never freed)
+                if (s_flashMat == null)
+                {
+                    Shader flashShader = Shader.Find("Sprites/Default") ?? Shader.Find("Standard");
+                    s_flashMat = new Material(flashShader) { color = new Color(1.0f, 0.92f, 0.40f, 0.95f) };
+                }
                 var fmr = muzzleFlashVisual.GetComponent<MeshRenderer>();
-                if (fmr != null) fmr.sharedMaterial = flashMat;
+                if (fmr != null)
+                {
+                    fmr.sharedMaterial = s_flashMat;
+                    fmr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                    fmr.receiveShadows = false;
+                }
                 muzzleFlashVisual.SetActive(false);
             }
         }
 
         private void Start()
         {
+            // every soldier starts at a different point of the stride, so a squad never moves like one robot
+            walkPhase = Random.Range(0f, Mathf.PI * 2f);
             if (runner == null)
             {
                 runner = GetComponentInParent<PlayerRunnerController>();
@@ -196,7 +223,7 @@ namespace MobControl.Combat
 
             if (walkWeight > 0.001f)
             {
-                walkPhase += Time.deltaTime * walkSpeed;
+                walkPhase += Time.deltaTime * walkSpeed * StrideRateScale;
 
                 Vector3 pitchAxis = runner != null ? runner.transform.right : transform.right;
 
@@ -255,8 +282,39 @@ namespace MobControl.Combat
 
             bool isMoving = IsMoving;
 
-            if (anim == null) anim = GetComponent<Animator>() ?? GetComponentInChildren<Animator>();
-            if (anim != null) anim.SetBool("isMoving", isMoving);
+            if (muzzleFlashT > 0f)
+            {
+                muzzleFlashT -= Time.deltaTime;
+                if (muzzleFlashT <= 0f && muzzleFlashVisual != null) muzzleFlashVisual.SetActive(false);
+            }
+
+            if (anim == null && Time.time >= nextAnimSearch)
+            {
+                anim = GetComponent<Animator>();
+                if (anim == null) anim = GetComponentInChildren<Animator>();   // (?? on UnityEngine.Object skipped the fake-null check)
+                nextAnimSearch = Time.time + 1f;
+            }
+            if (anim != null)
+            {
+                int s = isMoving ? 1 : 0;
+                // only on change (+ a cheap resync twice a second: Animator.Rebind on a new run resets the parameter)
+                if (s != animMovingState || Time.time >= nextAnimResync)
+                {
+                    animMovingState = s;
+                    nextAnimResync = Time.time + 0.5f;
+                    anim.SetBool(H_IS_MOVING, isMoving);
+                }
+                if (anim.speed != AnimSpeedScale) anim.speed = AnimSpeedScale;
+                if (!animDesynced && anim.isActiveAndEnabled && anim.runtimeAnimatorController != null)
+                {
+                    animDesynced = true;   // start the clip at a random point: no lock-step squad
+                    anim.Play(anim.GetCurrentAnimatorStateInfo(0).fullPathHash, 0, Random.value);
+                }
+            }
+
+            // 0. No rifle in the pre-start FistFight (boxing) pose or while riding in a level intro: the gun hangs off
+            //    the body root, not the hand, so it looked like it floated in the air (user). Back on at the swipe.
+            UpdateGunVisible(!PreStartPose());
 
             // 1. Procedural Running Stride Bobbing & Natural Body Sway
             float bobY = 0f;
@@ -265,8 +323,8 @@ namespace MobControl.Combat
             if (walkWeight > 0.001f)
             {
                 // Smooth sinusoidal footstep bobbing (2 bob peaks per full 2-step stride)
-                bobY = Mathf.Abs(Mathf.Sin(walkPhase)) * runBobHeight * walkWeight;
-                sway = Mathf.Sin(walkPhase) * runSwayAngle * walkWeight;
+                bobY = Mathf.Abs(Mathf.Sin(walkPhase)) * runBobHeight * BobScale * walkWeight;
+                sway = Mathf.Sin(walkPhase) * runSwayAngle * BobScale * walkWeight;
             }
 
             // 2. Lateral Lane-Change Banking
@@ -278,7 +336,10 @@ namespace MobControl.Combat
             currentBank = Mathf.Lerp(currentBank, targetBank, Time.deltaTime * bankSpeed);
 
             transform.localPosition = initialVisualPos + new Vector3(0f, bobY, 0f);
-            transform.localRotation = initialVisualRot * Quaternion.Euler(isMoving ? 4f : 0f, sway, currentBank);
+            // shoulder kick on every shot: the soldier rocks back a touch and settles (reads as real firing)
+            fireKick = Mathf.MoveTowards(fireKick, 0f, Time.deltaTime * 9f);
+            transform.localRotation = initialVisualRot * Quaternion.Euler((isMoving ? 4f : 0f) - fireKick * 3.5f, sway, currentBank);
+            transform.localPosition += new Vector3(0f, 0f, -fireKick * 0.03f);
 
             // 3. Smooth Weapon Recoil Recovery
             if (weaponTransform != null)
@@ -295,26 +356,63 @@ namespace MobControl.Combat
             }
         }
 
+        private Renderer[] gunRends;
+        private Transform gunRendsOf;
+        private bool gunShown = true;
+
+        /// <summary>Before the level is started by the swipe (boxing idle) or during a level intro cinematic.</summary>
+        private static bool PreStartPose()
+        {
+            if (MobControl.UI.ZombieRunnerUIManager.IntroPlaying) return true;
+            var ui = MobControl.UI.ZombieRunnerUIManager.Instance;
+            return ui != null && ui.IsWaitingForFirstSwipe;
+        }
+
+        private void UpdateGunVisible(bool show)
+        {
+            if (weaponTransform == null) return;
+            if (gunRendsOf != weaponTransform)
+            {
+                // the rifle's own meshes (not the muzzle flash, which has its own on/off)
+                var all = weaponTransform.GetComponentsInChildren<Renderer>(true);
+                int n = 0;
+                for (int i = 0; i < all.Length; i++)
+                    if (muzzleTransform == null || !all[i].transform.IsChildOf(muzzleTransform)) all[n++] = all[i];
+                System.Array.Resize(ref all, n);
+                gunRends = all;
+                gunRendsOf = weaponTransform;
+                gunShown = !show;   // force the first apply
+            }
+            // while hidden it is re-applied every frame (intros like Level 4's heli drop switch every renderer back on)
+            if (show && gunShown) return;
+            gunShown = show;
+            for (int i = 0; i < gunRends.Length; i++) if (gunRends[i] != null) gunRends[i].enabled = show;
+        }
+
         /// <summary>
         /// Triggered whenever the assault rifle discharges a bullet.
         /// </summary>
         public void TriggerWeaponFire()
         {
             weaponRecoilZ = -recoilDistance;
+            fireKick = 1f;
 
-            if (muzzleFlashLight != null)
+            // muzzle flash on a timer (was StopAllCoroutines + a new coroutine and WaitForSeconds every shot)
+            if (muzzleFlashVisual != null && gameObject.activeInHierarchy)
             {
-                StopAllCoroutines();
-                StartCoroutine(MuzzleFlashRoutine());
+                if (muzzleFlashLight != null) muzzleFlashLight.enabled = false;   // no dynamic light (made the soldiers glow)
+                if (!muzzleFlashVisual.activeSelf) muzzleFlashVisual.SetActive(true);
+                muzzleFlashT = 0.045f;
             }
         }
+
+        private float muzzleFlashT;
 
         private IEnumerator MuzzleFlashRoutine()
         {
             if (muzzleFlashLight != null)
             {
-                muzzleFlashLight.enabled = true;
-                muzzleFlashLight.intensity = 3.6f;
+                muzzleFlashLight.enabled = false;   // no dynamic light (made the soldiers glow)
             }
             if (muzzleFlashVisual != null) muzzleFlashVisual.SetActive(true);
 
@@ -326,6 +424,13 @@ namespace MobControl.Combat
                 muzzleFlashLight.enabled = false;
             }
             if (muzzleFlashVisual != null) muzzleFlashVisual.SetActive(false);
+        }
+
+        /// <summary>Snaps the soldier back upright after a revive (undoes the death slump).</summary>
+        public void ResetDeathPose()
+        {
+            transform.localPosition = initialVisualPos;
+            transform.localRotation = initialVisualRot;
         }
 
         private void HandleDeathPose()

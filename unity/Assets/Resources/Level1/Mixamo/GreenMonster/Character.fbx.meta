@@ -1,0 +1,17 @@
+fileFormatVersion: 2
+guid: 492bbefbc7df4f9246e82841d86ab348
+ModelImporter:
+  serializedVersion: 24600
+  materials:
+    materialImportMode: 0
+  animations:
+    importAnimation: 1
+    animationCompression: 1
+  meshes:
+    globalScale: 1
+    useFileScale: 1
+    importBlendShapes: 0
+    isReadable: 0
+  importAnimation: 1
+  animationType: 2
+  avatarSetup: 1

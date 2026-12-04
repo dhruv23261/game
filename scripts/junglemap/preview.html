@@ -1,0 +1,12 @@
+<!doctype html><html><body style="margin:0;background:#000">
+<div style="position:relative;width:576px;height:1024px;float:left">
+<img src="out/Menu_JungleMap.png" style="position:absolute;width:100%;height:100%">
+<div id="n"></div></div>
+<div style="float:left;background:#345;padding:10px"><img src="out/Jungle_Btn_Blank.png" width="300"><br><img src="out/Jungle_Btn_City.png" width="300"><br>
+<img src="out/Jungle_Node_1_Open.png" width="130"><img src="out/Jungle_Node_1_Locked.png" width="130"><img src="out/Jungle_Node_1.png" width="130"></div>
+<script>
+const R={n1:[0.0699,0.218,0.2044,0.2979],n2:[0.107,0.3189,0.2362,0.3952],n3:[0.1886,0.4018,0.3178,0.4841],n4:[0.4089,0.4318,0.5434,0.5147],n5:[0.5816,0.4048,0.7214,0.4841],n6:[0.6186,0.4871,0.7595,0.5724],n7:[0.6716,0.5604,0.8125,0.6456]};
+let h='';for(let i=1;i<=7;i++){const r=R['n'+i];h+=`<img src="out/Jungle_Node_${i}_${i==1?'Open':'Locked'}.png" style="position:absolute;left:${r[0]*100}%;bottom:${r[1]*100}%;width:${(r[2]-r[0])*100}%;height:${(r[3]-r[1])*100}%">`}
+h+=`<div style="position:absolute;left:2%;bottom:1.98%;width:39%;height:8.23%;background:url(out/Jungle_Btn_Blank.png) center/contain no-repeat;font:bold 30px Arial;color:#fff8e0;-webkit-text-stroke:1.5px #6b3300;display:flex;align-items:center;justify-content:center;padding-left:9%;box-sizing:border-box">FOREST</div><img src="../../unity/Assets/Resources/UI/MenuHD/Menu_MapHeli.png" style="position:absolute;left:20.34%;bottom:14.1%;width:19.3%;height:6.8%">`;
+document.getElementById('n').innerHTML=h;
+</script></body></html>

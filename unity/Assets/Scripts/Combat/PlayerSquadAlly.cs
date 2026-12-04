@@ -20,6 +20,20 @@ namespace MobControl.Combat
 
         public PlayerRunnerController Leader => leader;
 
+        /// <summary>A recycled soldier steps back into the formation.</summary>
+        public void Revive(Vector3 offset, Vector3 position, float rate)
+        {
+            formationOffset = offset;
+            fireRate = rate;
+            transform.position = position;
+            spawnYOffset = 0f;
+            recoilT = 0f;
+            if (recoilGun != null) recoilGun.localPosition = recoilRestPos;
+            animMovingState = -1;
+            PlayerRunnerController.ApplySquadStageVisuals(transform, PlayerRunnerController.SquadVisualStage);
+            gameObject.SetActive(true);
+        }
+
         public void SetFormationOffset(Vector3 newOffset)
         {
             formationOffset = newOffset;
@@ -118,18 +132,47 @@ namespace MobControl.Combat
                 visualCtrl.Initialize(leader, equippedWeaponInstance != null ? equippedWeaponInstance.transform : null, muzzleFirePoint);
             }
 
+            // phones: allies cast no shadow (each one is a skinned mesh: the shadow pass skinned+drew it twice)
+            if (MobilePerformance.Active)
+            {
+                foreach (var r in GetComponentsInChildren<Renderer>(true))
+                {
+                    r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                    r.receiveShadows = false;
+                }
+                foreach (var smr in GetComponentsInChildren<SkinnedMeshRenderer>(true))
+                {
+                    smr.quality = SkinQuality.Bone2;
+                    smr.updateWhenOffscreen = false;
+                }
+                foreach (var a in GetComponentsInChildren<Animator>(true))
+                    a.cullingMode = AnimatorCullingMode.CullUpdateTransforms;
+            }
+
             isInitialized = true;
-            StartCoroutine(FuturisticGroundEmergenceRoutine());
+            PlayerRunnerController.ApplySquadStageVisuals(transform, PlayerRunnerController.SquadVisualStage);
+            // phones: no teleport pad + particle system per new soldier (they arrive in bursts after a "+N" tile)
+            if (!MobilePerformance.Active) StartCoroutine(FuturisticGroundEmergenceRoutine());
         }
 
+        // shared by every ally spawn (they used to create two new materials each, never freed)
+        private static Material s_padMat, s_sparkMat;
+
         private float spawnYOffset = 0f;
+        private GameObject emergencePad;
+
+        // a soldier can be benched in the middle of its entrance: take the pad with it
+        private void OnDisable()
+        {
+            if (emergencePad != null) Destroy(emergencePad);
+        }
 
         private System.Collections.IEnumerator FuturisticGroundEmergenceRoutine()
         {
             spawnYOffset = -1.65f;
 
             // 1. Futuristic Cyber Teleport Pad on the Road Surface
-            GameObject padObj = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            GameObject padObj = emergencePad = GameObject.CreatePrimitive(PrimitiveType.Quad);
             padObj.name = "CyberTeleportPad";
             padObj.transform.position = transform.position + new Vector3(0f, 0.04f, 0f);
             padObj.transform.rotation = Quaternion.Euler(90f, 0f, 0f);
@@ -140,11 +183,12 @@ namespace MobControl.Combat
             Shader addShader = Shader.Find("ZombieSquad/VFX_FireAdditive") 
                             ?? Shader.Find("Sprites/Default") 
                             ?? Shader.Find("Mobile/Particles/Additive");
-            Material padMat = new Material(addShader);
-            padMat.color = new Color(0f, 1f, 0.92f, 0.90f);
-            Texture2D padTex = Resources.Load<Texture2D>("Textures/VFX/tex_cyber_teleport_pad");
+            bool firstPad = s_padMat == null;
+            if (firstPad) s_padMat = new Material(addShader) { color = new Color(0f, 1f, 0.92f, 0.90f) };
+            Material padMat = s_padMat;
+            Texture2D padTex = firstPad ? Resources.Load<Texture2D>("Textures/VFX/tex_cyber_teleport_pad") : null;
 #if UNITY_EDITOR && !UNITY_ANDROID
-            if (padTex == null)
+            if (firstPad && padTex == null)
             {
                 string p = System.IO.Path.Combine(Application.dataPath, "Resources/Textures/VFX/tex_cyber_teleport_pad.png");
                 if (System.IO.File.Exists(p))
@@ -156,7 +200,9 @@ namespace MobControl.Combat
             }
 #endif
             if (padTex != null) padMat.mainTexture = padTex;
-            padObj.GetComponent<Renderer>().sharedMaterial = padMat;
+            var padR = padObj.GetComponent<Renderer>();
+            padR.sharedMaterial = padMat;
+            padR.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
 
             // 2. Upward Data Particle Strands / Cyber Spores
             GameObject sparks = new GameObject("TeleportCyberSparks");
@@ -170,12 +216,16 @@ namespace MobControl.Combat
             main.startColor = new Color(0f, 1f, 0.95f, 1f);
             main.simulationSpace = ParticleSystemSimulationSpace.World;
             var em = ps.emission;
-            em.rateOverTime = 35f;
+            em.rateOverTime = MobilePerformance.Active ? 14f : 35f;
             var shape = ps.shape;
             shape.shapeType = ParticleSystemShapeType.Circle;
             shape.radius = 0.55f;
             var rend = sparks.GetComponent<ParticleSystemRenderer>();
-            if (addShader != null) rend.sharedMaterial = new Material(addShader);
+            if (addShader != null)
+            {
+                if (s_sparkMat == null) s_sparkMat = new Material(addShader);
+                rend.sharedMaterial = s_sparkMat;
+            }
             ps.Play();
 
             float elapsed = 0f;
@@ -277,15 +327,22 @@ namespace MobControl.Combat
                 return;
             }
 
+            // gun recoil recovers on a timer (it used to start a coroutine + WaitForSeconds on every single shot)
+            if (recoilT > 0f)
+            {
+                recoilT -= Time.deltaTime;
+                if (recoilT <= 0f && recoilGun != null) recoilGun.localPosition = recoilRestPos;
+            }
+
             if (!isInitialized || leader == null || leader.IsDead)
             {
-                if (animator != null) animator.SetBool("isMoving", false);
+                SetMovingAnim(false);
                 return;
             }
 
             // 1. Maintain formation position relative to player runner
             Vector3 targetPos = leader.transform.position + formationOffset;
-            targetPos.x = Mathf.Clamp(targetPos.x, -2.4f, 2.4f);
+            targetPos.x = PlayerRunnerController.ClampAllyX(targetPos.x);
             
             // Ultra-responsive, smooth frame-rate independent tracking
             Vector3 curPos = transform.position;
@@ -295,12 +352,25 @@ namespace MobControl.Combat
             transform.position = curPos;
 
             // 2. Synchronize running / idle animation with leader
-            bool shouldMove = !leader.IsBlocked;
-            if (animator != null)
-            {
-                animator.SetBool("isMoving", shouldMove);
-            }
+            bool shouldMove = !leader.IsBlocked && !PlayerMobVisualController.HoldStill;
+            SetMovingAnim(shouldMove);
         }
+
+        private static readonly int H_IS_MOVING = Animator.StringToHash("isMoving");
+        private int animMovingState = -1;   // -1 unknown, 0 false, 1 true: only touch the Animator when it changes
+
+        private void SetMovingAnim(bool moving)
+        {
+            if (animator == null) return;
+            int s = moving ? 1 : 0;
+            if (s == animMovingState) return;
+            animMovingState = s;
+            animator.SetBool(H_IS_MOVING, moving);
+        }
+
+        private float recoilT;
+        private Transform recoilGun;
+        private Vector3 recoilRestPos;
 
         public Vector3 GetMuzzlePosition()
         {
@@ -344,7 +414,10 @@ namespace MobControl.Combat
 
             if (equippedWeaponInstance != null)
             {
-                StartCoroutine(WeaponRecoilPunch(equippedWeaponInstance.transform));
+                Transform gun = equippedWeaponInstance.transform;
+                if (recoilT <= 0f || recoilGun != gun) { recoilGun = gun; recoilRestPos = gun.localPosition; }
+                gun.localPosition = recoilRestPos - new Vector3(0f, 0f, 0.025f);
+                recoilT = 0.04f;
             }
         }
 

@@ -109,7 +109,21 @@ namespace MobControl.Combat
         public bool IsObstacleInvulnerable => Time.time < obstacleInvulnerableUntil;
         public void SetObstacleInvulnerable(float duration) => obstacleInvulnerableUntil = Time.time + duration;
 
-        public float TargetX { get => targetX; set => targetX = Mathf.Clamp(value, -horizontalLimit, horizontalLimit); }
+        public float TargetX { get => targetX; set => targetX = ClampLaneX(value); }
+
+        // ── Lane lock (Level 1 two-lane road: the squad stays in the right lane, the red army owns the left) ──
+        public static bool LaneLocked;
+        public static float LaneMinX, LaneMaxX, LaneStart;
+        public static void LockToLane(float minX, float maxX, float startX) { LaneLocked = true; LaneMinX = minX; LaneMaxX = maxX; LaneStart = Mathf.Clamp(startX, minX, maxX); }
+        public static void UnlockLane() { LaneLocked = false; }
+        /// <summary>Scales how fast the squad glides toward the finger (Level 1: slow, steady side steps).</summary>
+        public static float LateralSpeedScale = 1f;
+        /// <summary>Optional level walls: (currentX, desiredX, z) → the X the squad may move to (null = no walls).</summary>
+        public static System.Func<float, float, float, float> LateralBarrier;
+        public static float LaneStartX => LaneLocked ? LaneStart : 0f;
+        private float ClampLaneX(float x) => LaneLocked ? Mathf.Clamp(x, LaneMinX, LaneMaxX) : Mathf.Clamp(x, -horizontalLimit, horizontalLimit);
+        /// <summary>Allies may stand a little outside the leader's range (formation width) but never cross into the other lane.</summary>
+        public static float ClampAllyX(float x) => LaneLocked ? Mathf.Clamp(x, LaneMinX - 0.3f, LaneMaxX + 0.3f) : Mathf.Clamp(x, -2.4f, 2.4f);
         public void SetTargetX(float x) => TargetX = x;
         private string deathTitle = "";
         private string deathReason = "";
@@ -140,10 +154,20 @@ namespace MobControl.Combat
 
         private Vector3 GetFormationOffset(int index)
         {
-            if (index < formationOffsets.Length) return formationOffsets[index];
-            int side = (index % 2 == 0) ? -1 : 1;
-            int col = (index / 2) + 1;
-            return new Vector3(side * col * 0.65f, 0f, 0.05f);
+            Vector3 v;
+            if (index < formationOffsets.Length) v = formationOffsets[index];
+            else
+            {
+                // Bigger squads (Level 1 "+1 lane"): pack extra soldiers into rows of 5 behind the leader
+                // instead of an ever-wider line that runs off the road.
+                int extra = index - formationOffsets.Length;
+                int row = extra / 5;
+                int col = extra % 5;
+                float stagger = (row % 2 == 0) ? 0f : 0.27f;
+                v = new Vector3((col - 2) * 0.55f + stagger, 0f, -0.65f * (row + 1));
+            }
+            float s = Mathf.Clamp(TightFormationScale, 0.45f, 1.35f);
+            return new Vector3(v.x * s, v.y, v.z * s);
         }
 
         public bool HasPassedGate(int gateInstanceId) => passedGateIds.Contains(gateInstanceId);
@@ -160,9 +184,141 @@ namespace MobControl.Combat
         /// Bullet damage from the SOLDIER DAMAGE upgrade: +15% average damage per purchased level.
         /// Damage is an int, so the fractional part is rolled per bullet (e.g. 1.3 -> 30% of bullets deal 2).
         /// </summary>
+        /// <summary>
+        /// Extra damage per bullet from undrawn reserve soldiers (Level 1 "+1 lane", set by PowerStripManager). 1 = off.
+        /// </summary>
+        public static float SquadPowerMultiplier = 1f;
+
+        /// <summary>Multiplies the delay between volleys (Level 1 "+1 lane" fires a dense ad-style stream: &lt; 1). 1 = normal.</summary>
+        public static float FireRateScale = 1f;
+
+        /// <summary>Damage carried per bullet when only some allies fire a volley (see HandleShooting). 1 = everyone fired.</summary>
+        public static float VolleyDamageScale = 1f;
+        private const int MAX_ALLY_SHOTS = 6;
+        private const float MIN_VOLLEY = 0.08f;   // fastest volley cadence (≈12.5/s); faster guns hit harder instead
+        /// <summary>Soldiers actually drawn besides the leader (each is a full animated, skinned clone: the main cost
+        /// once the squad grows). Everyone above this is "reserve": not drawn, but fires (bullet damage), absorbs hits
+        /// and refills fallen soldiers; the badge over the squad shows the full count (e.g. 96).</summary>
+        public const int MAX_DRAWN_ALLIES = 8;
+        /// <summary>Extra drawn allies enabled by specific levels (e.g. Level 9 compact ocean squad). 0 = default.</summary>
+        public static int ExtraDrawnAlliesLimit = 0;
+        public static int MaxDrawnAllies => MAX_DRAWN_ALLIES + Mathf.Max(0, ExtraDrawnAlliesLimit);
+        /// <summary>Scales formation XZ offsets so larger squads stay compact on narrow bridges. 1 = default.</summary>
+        public static float TightFormationScale = 1f;
+        /// <summary>Visual evolution tier for Level 9 podiums (0 = base blue soldier, 1 = cyan heavy gear, 2 = white helmet elite).</summary>
+        public static int SquadVisualStage { get; private set; }
+        private int volleyShooters;
+        private int allyShotCursor;
+
+        // Shared procedural meshes & materials for squad evolution visuals (zero per-unit allocations)
+        private static Mesh s_stageBoxMesh, s_stageSphereMesh, s_stageCylMesh;
+        private static Material s_stageCyanArmor, s_stageCyanGlow, s_stageWhiteHelm, s_stagePinkGlow, s_stageVisorDark;
+
+        private static void EnsureStageAssets()
+        {
+            if (s_stageBoxMesh == null)
+            {
+                var p = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                s_stageBoxMesh = p.GetComponent<MeshFilter>().sharedMesh;
+                Destroy(p);
+                p = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+                s_stageSphereMesh = p.GetComponent<MeshFilter>().sharedMesh;
+                Destroy(p);
+                p = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+                s_stageCylMesh = p.GetComponent<MeshFilter>().sharedMesh;
+                Destroy(p);
+            }
+            if (s_stageCyanArmor == null)
+            {
+                s_stageCyanArmor = MobControl.Level.Level2Arena.Lit("M_Squad_CyanArmor", new Color(0.14f, 0.54f, 0.96f), 0.72f, 0.35f);
+                s_stageCyanGlow = MobControl.Level.Level2Arena.Unlit("M_Squad_CyanGlow", new Color(0.28f, 0.96f, 1.00f));
+                s_stageWhiteHelm = MobControl.Level.Level2Arena.Lit("M_Squad_WhiteHelm", new Color(0.97f, 0.98f, 1.00f), 0.78f, 0.12f);
+                s_stagePinkGlow = MobControl.Level.Level2Arena.Unlit("M_Squad_PinkGlow", new Color(1.00f, 0.30f, 0.85f));
+                s_stageVisorDark = MobControl.Level.Level2Arena.Lit("M_Squad_VisorDark", new Color(0.08f, 0.10f, 0.16f), 0.90f, 0.45f);
+            }
+        }
+
+        private static void AddStagePart(Transform parent, string name, Mesh mesh, Material mat, Vector3 pos, Vector3 scale, Quaternion rot)
+        {
+            var go = new GameObject(name);
+            go.transform.SetParent(parent, false);
+            go.transform.localPosition = pos;
+            go.transform.localScale = scale;
+            go.transform.localRotation = rot;
+            var mf = go.AddComponent<MeshFilter>();
+            mf.sharedMesh = mesh;
+            var mr = go.AddComponent<MeshRenderer>();
+            mr.sharedMaterial = mat;
+            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            mr.receiveShadows = false;
+        }
+
+        public static void ApplySquadStageVisuals(Transform soldierRoot, int stage)
+        {
+            if (soldierRoot == null) return;
+            Transform existing = soldierRoot.Find("SquadStageRig");
+            if (stage <= 0)
+            {
+                if (existing != null) existing.gameObject.SetActive(false);
+                return;
+            }
+
+            EnsureStageAssets();
+            if (existing == null)
+            {
+                var rig = new GameObject("SquadStageRig");
+                rig.transform.SetParent(soldierRoot, false);
+                existing = rig.transform;
+
+                var st1 = new GameObject("Stage1").transform;
+                st1.SetParent(existing, false);
+                AddStagePart(st1, "PauldronL", s_stageBoxMesh, s_stageCyanArmor, new Vector3(-0.20f, 0.77f, 0.01f), new Vector3(0.14f, 0.12f, 0.18f), Quaternion.Euler(0f, 0f, 18f));
+                AddStagePart(st1, "PauldronR", s_stageBoxMesh, s_stageCyanArmor, new Vector3(0.20f, 0.77f, 0.01f), new Vector3(0.14f, 0.12f, 0.18f), Quaternion.Euler(0f, 0f, -18f));
+                AddStagePart(st1, "ChestPlate", s_stageBoxMesh, s_stageCyanArmor, new Vector3(0f, 0.67f, 0.11f), new Vector3(0.24f, 0.20f, 0.08f), Quaternion.identity);
+                AddStagePart(st1, "BarrelShroud", s_stageBoxMesh, s_stageCyanArmor, new Vector3(0.16f, 0.63f, 0.42f), new Vector3(0.08f, 0.09f, 0.36f), Quaternion.identity);
+                AddStagePart(st1, "BarrelCore", s_stageBoxMesh, s_stageCyanGlow, new Vector3(0.16f, 0.67f, 0.44f), new Vector3(0.035f, 0.025f, 0.34f), Quaternion.identity);
+
+                var st2 = new GameObject("Stage2").transform;
+                st2.SetParent(existing, false);
+                AddStagePart(st2, "HelmetDome", s_stageSphereMesh, s_stageWhiteHelm, new Vector3(0f, 0.99f, 0.01f), new Vector3(0.35f, 0.28f, 0.37f), Quaternion.identity);
+                AddStagePart(st2, "HelmetBrim", s_stageCylMesh, s_stageWhiteHelm, new Vector3(0f, 0.94f, 0.00f), new Vector3(0.37f, 0.035f, 0.39f), Quaternion.Euler(8f, 0f, 0f));
+                AddStagePart(st2, "HelmetVisor", s_stageBoxMesh, s_stageVisorDark, new Vector3(0f, 0.95f, 0.16f), new Vector3(0.24f, 0.065f, 0.06f), Quaternion.identity);
+                AddStagePart(st2, "HelmetStripe", s_stageBoxMesh, s_stagePinkGlow, new Vector3(0f, 1.07f, 0.02f), new Vector3(0.055f, 0.035f, 0.28f), Quaternion.identity);
+                AddStagePart(st2, "PauldronL2", s_stageBoxMesh, s_stageWhiteHelm, new Vector3(-0.21f, 0.78f, 0.01f), new Vector3(0.15f, 0.13f, 0.19f), Quaternion.Euler(0f, 0f, 20f));
+                AddStagePart(st2, "PauldronR2", s_stageBoxMesh, s_stageWhiteHelm, new Vector3(0.21f, 0.78f, 0.01f), new Vector3(0.15f, 0.13f, 0.19f), Quaternion.Euler(0f, 0f, -20f));
+                AddStagePart(st2, "PlasmaRail", s_stageBoxMesh, s_stageWhiteHelm, new Vector3(0.16f, 0.64f, 0.45f), new Vector3(0.09f, 0.10f, 0.40f), Quaternion.identity);
+                AddStagePart(st2, "PlasmaGlow", s_stageBoxMesh, s_stagePinkGlow, new Vector3(0.16f, 0.68f, 0.46f), new Vector3(0.04f, 0.03f, 0.38f), Quaternion.identity);
+            }
+
+            existing.gameObject.SetActive(true);
+            Transform s1 = existing.Find("Stage1");
+            Transform s2 = existing.Find("Stage2");
+            if (s1 != null) s1.gameObject.SetActive(stage == 1);
+            if (s2 != null) s2.gameObject.SetActive(stage >= 2);
+        }
+
+        public static void SetSquadVisualStage(int stage)
+        {
+            SquadVisualStage = Mathf.Clamp(stage, 0, 2);
+            if (Instance == null) return;
+            ApplySquadStageVisuals(Instance.transform, SquadVisualStage);
+            for (int i = 0; i < Instance.squadAllies.Count; i++)
+            {
+                if (Instance.squadAllies[i] != null)
+                    ApplySquadStageVisuals(Instance.squadAllies[i].transform, SquadVisualStage);
+            }
+            foreach (var pooled in Instance.allyPool)
+            {
+                if (pooled != null)
+                    ApplySquadStageVisuals(pooled.transform, SquadVisualStage);
+            }
+        }
+
         public static int RollBulletDamage()
         {
-            float dmg = 1f + 0.15f * UpgradeBonusLevels("Damage");
+            // gun type + weapon DAMAGE + SOLDIER DAMAGE upgrades, cached in WeaponLoadout (no PlayerPrefs per bullet)
+            WeaponLoadout.EnsureLoaded();
+            float dmg = WeaponLoadout.DamageMul * Mathf.Max(1f, SquadPowerMultiplier) * Mathf.Max(1f, VolleyDamageScale);
             int whole = Mathf.FloorToInt(dmg);
             return whole + (Random.value < dmg - whole ? 1 : 0);
         }
@@ -171,7 +327,11 @@ namespace MobControl.Combat
         private void ApplyUpgradedSquad()
         {
             squadAllies.RemoveAll(a => a == null);
-            int target = UpgradeBonusLevels("Count");
+            int bought = UpgradeBonusLevels("Count");
+            int target = Mathf.Min(bought, MaxDrawnAllies);
+            // purchased soldiers past the drawn cap fight as reserve (once per fresh squad, never stacked on re-apply)
+            if (bought > target && squadAllies.Count == 0 && MobControl.Level.PowerStripManager.Instance != null)
+                MobControl.Level.PowerStripManager.Instance.AddReserve(bought - target);
             while (squadAllies.Count < target)
             {
                 int before = squadAllies.Count;
@@ -189,11 +349,34 @@ namespace MobControl.Combat
             }
         }
 
+        // soldiers who fell this run wait here: losing and regaining men under a horde used to clone (and destroy)
+        // a whole skinned soldier every time, which is exactly when the game stuttered
+        private readonly System.Collections.Generic.Stack<PlayerSquadAlly> allyPool = new System.Collections.Generic.Stack<PlayerSquadAlly>();
+
+        private void ClearAllyPool()
+        {
+            while (allyPool.Count > 0)
+            {
+                var a = allyPool.Pop();
+                if (a != null) Destroy(a.gameObject);
+            }
+        }
+
         public void SpawnSquadAlly()
         {
             int index = squadAllies.Count;
             Vector3 offset = GetFormationOffset(index);
             Vector3 spawnPos = transform.position + offset;
+
+            while (allyPool.Count > 0)
+            {
+                PlayerSquadAlly back = allyPool.Pop();
+                if (back == null) continue;
+                back.Revive(offset, spawnPos, fireRate);
+                squadAllies.Add(back);
+                UpdateSquadCountBadge();
+                return;
+            }
 
             GameObject allyObj = Instantiate(gameObject, spawnPos, transform.rotation);
             allyObj.name = $"PlayerAlly_{index + 1}";
@@ -239,7 +422,6 @@ namespace MobControl.Combat
 
             squadAllies.Add(ally);
             UpdateSquadCountBadge();
-            Debug.Log($"[PlayerRunner] Cloned Squad Ally #{squadAllies.Count} joined the squad! Total squad: {TotalSquadSize}");
         }
 
         public void RemoveSquadAlly(PlayerSquadAlly ally)
@@ -271,7 +453,8 @@ namespace MobControl.Combat
                 if (allyToRemove != null)
                 {
                     Vector3 deathPos = allyToRemove.transform.position;
-                    Destroy(allyToRemove.gameObject);
+                    allyToRemove.gameObject.SetActive(false);
+                    allyPool.Push(allyToRemove);
                     SpawnMemberLostEffect(deathPos);
                 }
 
@@ -288,7 +471,6 @@ namespace MobControl.Combat
 
                 SetObstacleInvulnerable(0.40f);
 
-                Debug.Log($"[PlayerRunner] Deducted 1 squad member! Remaining squad: {TotalSquadSize}");
                 return true;
             }
 
@@ -344,23 +526,60 @@ namespace MobControl.Combat
             }
         }
 
+        // PERFORMANCE: the red "-1" popups are a fixed ring buffer of reused TextMeshPro objects. Every zombie that
+        // reaches the base used to create a brand-new TextMeshPro GameObject + coroutine (dozens per second when the
+        // army breaks through = big frame spikes). Now: at most LOST_FX_MAX popups, the oldest one is recycled.
+        private const int LOST_FX_MAX = 10;
+        private const float LOST_FX_TIME = 0.85f;
+        private readonly GameObject[] lostFxRoot = new GameObject[LOST_FX_MAX];
+        private readonly TextMeshPro[] lostFxText = new TextMeshPro[LOST_FX_MAX];
+        private readonly Vector3[] lostFxStart = new Vector3[LOST_FX_MAX];
+        private readonly float[] lostFxT = { -1f, -1f, -1f, -1f, -1f, -1f, -1f, -1f, -1f, -1f };
+        private int lostFxNext;
+        private static readonly Color LOST_FX_COLOR = new Color(1f, 0.25f, 0.20f, 1f);
+
         public void SpawnMemberLostEffect(Vector3 pos)
         {
-            GameObject fx = new GameObject("MemberLost_FX");
-            fx.transform.position = pos + Vector3.up * 0.8f;
+            int i = lostFxNext;
+            lostFxNext = (lostFxNext + 1) % LOST_FX_MAX;
+            if (lostFxRoot[i] == null)
+            {
+                var fx = new GameObject("MemberLost_FX");
+                var txtObj = new GameObject("MinusOne_Text");
+                txtObj.transform.SetParent(fx.transform, false);
+                TextMeshPro tm = txtObj.AddComponent<TextMeshPro>();
+                tm.text = "-1";
+                tm.fontSize = 6.5f;
+                tm.fontStyle = FontStyles.Bold;
+                tm.color = LOST_FX_COLOR;
+                tm.alignment = TextAlignmentOptions.Center;
+                lostFxRoot[i] = fx;
+                lostFxText[i] = tm;
+            }
+            lostFxStart[i] = pos + Vector3.up * 0.8f;
+            lostFxT[i] = 0f;
+            lostFxRoot[i].transform.position = lostFxStart[i];
+            lostFxText[i].alpha = 1f;
+            if (!lostFxRoot[i].activeSelf) lostFxRoot[i].SetActive(true);
+        }
 
-            GameObject txtObj = new GameObject("MinusOne_Text");
-            txtObj.transform.SetParent(fx.transform, false);
-            txtObj.transform.localPosition = Vector3.zero;
-
-            TextMeshPro tm = txtObj.AddComponent<TextMeshPro>();
-            tm.text = "-1";
-            tm.fontSize = 6.5f;
-            tm.fontStyle = FontStyles.Bold;
-            tm.color = new Color(1f, 0.25f, 0.20f, 1f);
-            tm.alignment = TextAlignmentOptions.Center;
-
-            StartCoroutine(AnimateFloatingText(fx, tm));
+        private void TickMemberLostEffects()
+        {
+            Quaternion camRot = mainCamera != null ? mainCamera.transform.rotation : Quaternion.identity;
+            for (int i = 0; i < LOST_FX_MAX; i++)
+            {
+                if (lostFxT[i] < 0f || lostFxRoot[i] == null) continue;
+                lostFxT[i] += Time.deltaTime / LOST_FX_TIME;
+                float t = lostFxT[i];
+                if (t >= 1f)
+                {
+                    lostFxT[i] = -1f;
+                    lostFxRoot[i].SetActive(false);
+                    continue;
+                }
+                lostFxRoot[i].transform.SetPositionAndRotation(lostFxStart[i] + Vector3.up * (t * 1.4f), camRot);
+                lostFxText[i].alpha = 1f - t;
+            }
         }
 
         private IEnumerator AnimateFloatingText(GameObject root, TextMeshPro tm)
@@ -389,9 +608,11 @@ namespace MobControl.Combat
 
         private void LateUpdate()
         {
-            if (squadBadgeObj != null && Camera.main != null)
+            if (mainCamera == null) mainCamera = Camera.main;
+            TickMemberLostEffects();
+            if (squadBadgeObj != null)
             {
-                squadBadgeObj.transform.rotation = Camera.main.transform.rotation;
+                if (mainCamera != null) squadBadgeObj.transform.rotation = mainCamera.transform.rotation;
             }
         }
 
@@ -527,7 +748,7 @@ namespace MobControl.Combat
             // Pre-warm the bullet pool immediately so first shots have zero lag
             if (bulletPrefab != null && ObjectPooler.Instance != null)
             {
-                ObjectPooler.Instance.RegisterPool("Bullet", bulletPrefab, 80);
+                ObjectPooler.Instance.RegisterPool("Bullet", bulletPrefab, 140);   // fast guns + big squads: never grow mid-fight
             }
 
             UpdateSquadCountBadge();
@@ -555,12 +776,12 @@ namespace MobControl.Combat
             {
                 ZombieRunnerUIManager.Instance.HideGunUpgradeTimer();
             }
-            targetX = 0f;
+            targetX = LaneStartX;
             isFallingInPit = false;
             pitVerticalVelocity = 0f;
             transform.rotation = Quaternion.identity;
             Vector3 pos = transform.position;
-            pos.x = 0f;
+            pos.x = LaneStartX;
             pos.y = 0f;
             pos.z = startZ;
             transform.position = pos;
@@ -581,6 +802,7 @@ namespace MobControl.Combat
                 }
             }
             squadAllies.Clear();
+            ClearAllyPool();
             passedGateIds.Clear();
 
             // Also clean up any orphan PlayerAlly objects in scene
@@ -600,6 +822,7 @@ namespace MobControl.Combat
 
             // Every run starts with the main soldier + only the allies the player has bought
             ApplyUpgradedSquad();
+            ApplySquadStageVisuals(transform, SquadVisualStage);
 
             UpdateSquadCountBadge();
             Debug.Log($"[PlayerRunnerController] ResetForNewRun: Position reset to (0, {pos.y}, {startZ}), HP reset to {currentHealth}/{maxHealth}, Squad: {TotalSquadSize}");
@@ -608,6 +831,8 @@ namespace MobControl.Combat
         public void ApplyEquippedHeroStats()
         {
             string hero = PlayerPrefs.GetString("ZombieSquad_SelectedHero", "Soldier");
+            // (In game the squad always uses the original soldier body + its animations — user, 1 Dec 2026.
+            //  The hero choice only changes stats here; HeroVisuals is not used in gameplay.)
             switch (hero)
             {
                 case "Ranger":
@@ -647,23 +872,10 @@ namespace MobControl.Combat
             forwardSpeed += speedBonus;
 
             // Apply Equipped Weapon Modifiers
-            string weapon = PlayerPrefs.GetString("ZombieSquad_SelectedWeapon", "AssaultRifle");
-            switch (weapon)
-            {
-                case "Shotgun":
-                    fireRate *= 0.8f;
-                    break;
-                case "Sniper":
-                    fireRate *= 0.65f;
-                    break;
-                case "Minigun":
-                    fireRate *= 1.75f;
-                    break;
-                default:
-                    break;
-            }
-            int wepFireRateBonus = PlayerPrefs.GetInt($"ZombieSquad_Wep_{weapon}_FireRate", 0);
-            fireRate += wepFireRateBonus * 0.4f;
+            // (gun type, FIRE RATE and MAGAZINE upgrades; damage + range are applied per bullet from the same cache)
+            WeaponLoadout.Refresh();
+            string weapon = WeaponLoadout.Selected;
+            fireRate = (fireRate * WeaponLoadout.TypeFireMul + WeaponLoadout.FireRateBonus) * WeaponLoadout.MagazineFireMul;
 
             if (fireRate >= 1.0f)
             {
@@ -692,16 +904,19 @@ namespace MobControl.Combat
             // Completely hide gameplay runner model while on HomeScreen
             if (ZombieRunnerUIManager.Instance != null && ZombieRunnerUIManager.Instance.CurrentState == ZombieRunnerUIManager.ScreenState.HomeScreen)
             {
-                // Remember exactly which renderers we hide so they can be restored when leaving the Home Screen
-                foreach (var r in GetComponentsInChildren<Renderer>(true))
+                if (!isHiddenForHomeScreen)
                 {
-                    if (r != null && r.enabled)
+                    // Remember exactly which renderers we hide so they can be restored when leaving the Home Screen
+                    foreach (var r in GetComponentsInChildren<Renderer>(true))
                     {
-                        r.enabled = false;
-                        homeHiddenRenderers.Add(r);
+                        if (r != null && r.enabled)
+                        {
+                            r.enabled = false;
+                            homeHiddenRenderers.Add(r);
+                        }
                     }
+                    isHiddenForHomeScreen = true;
                 }
-                isHiddenForHomeScreen = true;
                 return;
             }
 
@@ -739,21 +954,15 @@ namespace MobControl.Combat
             // Waiting for player's initial swipe to start the level
             if (isWaitingToStart)
             {
-                if (HasSwipeStartInput())
+                var ui = ZombieRunnerUIManager.Instance;
+                // a press still held from the Retry / Replay button does not count (ui arms once it is released)
+                bool uiWaiting = ui != null && ui.IsWaitingForFirstSwipe;
+                if (HasSwipeStartInput() && (!uiWaiting || ui.IsSwipeStartArmed))
                 {
-                    if (ZombieRunnerUIManager.Instance != null)
-                    {
-                        ZombieRunnerUIManager.Instance.StartGameplayFromWaiting();
-                    }
-                    else
-                    {
-                        isWaitingToStart = false;
-                    }
+                    if (uiWaiting) ui.StartGameplayFromWaiting();
+                    else isWaitingToStart = false;   // no swipe prompt up (fallback): start on our own
                 }
-                else
-                {
-                    return; // Hold still until player swipes/drags!
-                }
+                if (isWaitingToStart) return; // Hold still until player swipes/drags!
             }
 
             isControllable = true;
@@ -815,7 +1024,7 @@ namespace MobControl.Combat
 
         public void ForceLaneDeflection(float offset)
         {
-            targetX = Mathf.Clamp(transform.position.x + offset, -horizontalLimit, horizontalLimit);
+            targetX = ClampLaneX(transform.position.x + offset);
         }
 
         private void HandleHorizontalInput()
@@ -826,7 +1035,7 @@ namespace MobControl.Combat
                 float joy = OnScreenJoystick.Instance.HorizontalAxis;
                 if (Mathf.Abs(joy) > 0.02f)
                 {
-                    targetX = Mathf.Clamp(targetX + joy * 20.0f * Time.deltaTime, -horizontalLimit, horizontalLimit);
+                    targetX = ClampLaneX(targetX + joy * 20.0f * Time.deltaTime);
                     return;
                 }
             }
@@ -846,7 +1055,7 @@ namespace MobControl.Combat
                     float screenDeltaX = touch.position.x - touchStartX;
                     // Balanced road sweep: smooth comfortable swipe
                     float worldDeltaX = (screenDeltaX / (float)Screen.width) * (horizontalLimit * 2.6f);
-                    targetX = Mathf.Clamp(playerStartX + worldDeltaX, -horizontalLimit, horizontalLimit);
+                    targetX = ClampLaneX(playerStartX + worldDeltaX);
                 }
                 else if (touch.phase == TouchPhase.Ended || touch.phase == TouchPhase.Canceled)
                 {
@@ -870,7 +1079,7 @@ namespace MobControl.Combat
                 }
                 float screenDeltaX = Input.mousePosition.x - touchStartX;
                 float worldDeltaX = (screenDeltaX / (float)Screen.width) * (horizontalLimit * 2.6f);
-                targetX = Mathf.Clamp(playerStartX + worldDeltaX, -horizontalLimit, horizontalLimit);
+                targetX = ClampLaneX(playerStartX + worldDeltaX);
             }
             else if (Input.GetMouseButtonUp(0))
             {
@@ -882,13 +1091,13 @@ namespace MobControl.Combat
             if (Mathf.Abs(mouseScroll) > 0.001f)
             {
                 targetX += mouseScroll * scrollWheelSensitivity;
-                targetX = Mathf.Clamp(targetX, -horizontalLimit, horizontalLimit);
+                targetX = ClampLaneX(targetX);
             }
             float horizontalScroll = Input.mouseScrollDelta.x;
             if (Mathf.Abs(horizontalScroll) > 0.001f)
             {
                 targetX += horizontalScroll * scrollWheelSensitivity;
-                targetX = Mathf.Clamp(targetX, -horizontalLimit, horizontalLimit);
+                targetX = ClampLaneX(targetX);
             }
 
             // 4. Keyboard A/D or Left/Right Arrow Keys
@@ -896,7 +1105,7 @@ namespace MobControl.Combat
             if (Mathf.Abs(horizontalInput) > 0.01f)
             {
                 targetX += horizontalInput * 10.0f * Time.deltaTime;
-                targetX = Mathf.Clamp(targetX, -horizontalLimit, horizontalLimit);
+                targetX = ClampLaneX(targetX);
             }
         }
 
@@ -928,12 +1137,13 @@ namespace MobControl.Combat
 
             float prevX = pos.x;
             // High responsiveness, smooth frame-rate independent interpolation across lanes
-            float desiredX = Mathf.Lerp(pos.x, targetX, 1f - Mathf.Exp(-horizontalLerpSpeed * Time.deltaTime));
+            float desiredX = Mathf.Lerp(pos.x, targetX, 1f - Mathf.Exp(-horizontalLerpSpeed * LateralSpeedScale * Time.deltaTime));
 
             // Solid Obstacle Lateral Collision Prevention:
             // Check if moving laterally towards desiredX collides with any solid obstacle (Barricades or Containers)
             float lateralDelta = desiredX - pos.x;
-            if (Mathf.Abs(lateralDelta) > 0.0005f)
+            // Level 1 (lane mode): crates / jars roll past the team on the conveyor; they must never stop its side-steps
+            if (Mathf.Abs(lateralDelta) > 0.0005f && !LaneLocked)
             {
                 float moveDist = Mathf.Abs(lateralDelta);
                 Vector3 moveDir = new Vector3(Mathf.Sign(lateralDelta), 0f, 0f);
@@ -979,6 +1189,13 @@ namespace MobControl.Combat
                 return;
             }
 
+            // level walls the squad may not cross (Level 5 rock lines): (currentX, desiredX, z) -> allowed X
+            if (LateralBarrier != null)
+            {
+                float bx = LateralBarrier(pos.x, desiredX, pos.z);
+                if (!Mathf.Approximately(bx, desiredX)) { desiredX = bx; targetX = bx; }
+            }
+
             pos.x = desiredX;
 
             // Check if player fell behind active gameplay area:
@@ -998,7 +1215,9 @@ namespace MobControl.Combat
             float deltaX = pos.x - prevX;
             float targetTilt = -deltaX * 320.0f;
             targetTilt = Mathf.Clamp(targetTilt, -12.0f, 12.0f);
-            Transform vis = transform.Find("Visual_Mob");
+            // cached: Transform.Find walks the children by name every frame
+            if (cachedVisualMob == null && Time.time >= nextVisualMobSearch) { cachedVisualMob = transform.Find("Visual_Mob"); nextVisualMobSearch = Time.time + 1f; }
+            Transform vis = cachedVisualMob;
             if (vis != null)
             {
                 vis.localRotation = Quaternion.Euler(0f, 0f, targetTilt);
@@ -1108,7 +1327,7 @@ namespace MobControl.Combat
             if (ZombieRunnerUIManager.Instance != null)
             {
                 ZombieRunnerUIManager.Instance.HideGunUpgradeTimer();
-                ZombieRunnerUIManager.Instance.ShowMultiplierPop("<color=#FFCC00>⚡ BOOST EXPIRED</color>");
+                ZombieRunnerUIManager.Instance.ShowMultiplierPop("<color=#FFCC00>BOOST EXPIRED</color>");
             }
         }
 
@@ -1175,9 +1394,24 @@ namespace MobControl.Combat
             if (isDead) return;
 
             fireTimer += Time.deltaTime;
-            if (fireTimer >= fireRate)
+            // Lag fix (user: game lags when gun speed goes up): every bullet sphere-casts each frame, so a fast gun
+            // (upgrade → 0.045 s volleys ≈ 150 bullets/s) choked the phone. Volleys are capped at MIN_VOLLEY and each
+            // bullet carries the damage of the volleys it replaces (rateComp): same damage per second, far fewer bullets.
+            float wantedDelay = Mathf.Max(0.01f, fireRate * Mathf.Clamp(FireRateScale, 0.2f, 2f));
+            float volleyDelay = Mathf.Max(MIN_VOLLEY, wantedDelay);
+            float rateComp = volleyDelay / wantedDelay;
+            if (fireTimer >= volleyDelay)
             {
-                fireTimer = 0f;
+                // keep the remainder so the cadence stays even (resetting to 0 made the stream stutter on uneven frames)
+                fireTimer -= volleyDelay;
+                if (fireTimer > volleyDelay) fireTimer = 0f;
+
+                // A big squad no longer fires one bullet per soldier per volley (hundreds of bullets a second froze the
+                // game and the bullets looked stuck). At most MAX_ALLY_SHOTS allies fire each volley, taking turns,
+                // and each bullet carries the damage of the soldiers who skipped (VolleyDamageScale).
+                int allies = squadAllies.Count;
+                volleyShooters = Mathf.Min(allies, MAX_ALLY_SHOTS);
+                VolleyDamageScale = (allies + 1f) / (volleyShooters + 1f) * rateComp;
                 ShootBullet();
             }
         }
@@ -1199,6 +1433,11 @@ namespace MobControl.Combat
             // Consistent forward aiming down the player's track at torso/chest height
             return new Vector3(transform.position.x + 0.20f, transform.position.y + 0.95f, transform.position.z + 0.90f);
         }
+
+        private static readonly System.Predicate<PlayerSquadAlly> s_isNullAlly = a => a == null;
+        private PlayerMobVisualController cachedVisualCtrl;
+        private Transform cachedVisualMob;
+        private float nextVisualMobSearch;
 
         private void ShootBullet()
         {
@@ -1228,8 +1467,9 @@ namespace MobControl.Combat
                 bullet = Instantiate(bulletPrefab, spawnPos, Quaternion.LookRotation(Vector3.forward, Vector3.up));
             }
 
-            // 1. Trigger visual controller recoil and muzzle flash
-            PlayerMobVisualController visualCtrl = GetComponentInChildren<PlayerMobVisualController>();
+            // 1. Trigger visual controller recoil and muzzle flash (component cached: this runs every volley)
+            if (cachedVisualCtrl == null) cachedVisualCtrl = GetComponentInChildren<PlayerMobVisualController>();
+            PlayerMobVisualController visualCtrl = cachedVisualCtrl;
             if (visualCtrl != null)
             {
                 visualCtrl.TriggerWeaponFire();
@@ -1245,15 +1485,14 @@ namespace MobControl.Combat
                 MobControl.Audio.ZombieSoundManager.Instance.PlayGunfire(hasGunUpgrade);
             }
 
-            // 2. Fire bullets for all active squad allies in parallel (2 players = 2 bullets, etc.)
-            for (int i = squadAllies.Count - 1; i >= 0; i--)
+            // 2. Allies fire in turns: volleyShooters of them this volley, starting where the last volley stopped
+            squadAllies.RemoveAll(s_isNullAlly);   // cached predicate: no delegate allocation per volley
+            int n = squadAllies.Count;
+            int shots = Mathf.Min(n, volleyShooters > 0 ? volleyShooters : n);
+            for (int k = 0; k < shots; k++)
             {
-                if (squadAllies[i] == null)
-                {
-                    squadAllies.RemoveAt(i);
-                    continue;
-                }
-                squadAllies[i].ShootBullet();
+                allyShotCursor = (allyShotCursor + 1) % n;
+                squadAllies[allyShotCursor].ShootBullet();
             }
 
         }
@@ -1282,6 +1521,17 @@ namespace MobControl.Combat
         public void TakeDamage(int damage)
         {
             if (isDead || Time.time < invulnerableUntil) return;
+
+            // Level 1 "+1 lane": soldiers die for the leader first (reserve, then drawn allies)
+            if (PowerStripManager.IsActive)
+            {
+                damage = PowerStripManager.Instance.AbsorbHits(damage);
+                if (damage <= 0)
+                {
+                    MobControl.Audio.ZombieSoundManager.Instance?.PlayPlayerHurt();
+                    return;
+                }
+            }
 
             currentHealth -= damage;
             MobControl.Audio.ZombieSoundManager.Instance?.PlayPlayerHurt();
@@ -1358,6 +1608,32 @@ namespace MobControl.Combat
             {
                 UIManager.Instance.ShowDefeat();
             }
+        }
+
+        /// <summary>
+        /// Rewarded-ad second chance: back on your feet with full HP, a few seconds of invulnerability, same spot in
+        /// the run (pulled back onto the road if the death was a lava pit / falling behind).
+        /// </summary>
+        public void Revive(float invulnerableSeconds = 3f)
+        {
+            isDead = false;
+            isFallingInPit = false;
+            pitVerticalVelocity = 0f;
+            currentHealth = maxHealth;
+            isControllable = true;
+            isWaitingToStart = false;
+
+            Vector3 pos = transform.position;
+            pos.y = 0f;
+            if (stationaryMode && pos.z < fixedZ) pos.z = fixedZ;
+            transform.position = pos;
+            transform.rotation = Quaternion.identity;
+            targetX = pos.x;
+
+            SetInvulnerable(invulnerableSeconds);
+            SetObstacleInvulnerable(invulnerableSeconds);
+            GetComponentInChildren<MobControl.Combat.PlayerMobVisualController>()?.ResetDeathPose();
+            UpdateSquadCountBadge();
         }
 
         public void EnsureEquippedWeapon()
@@ -1492,7 +1768,44 @@ namespace MobControl.Combat
                 }
                 muzzleFirePoint = mp;
                 firePoint = mp;
+
+                // Swap in the gun picked on the WEAPONS screen (leader + every ally clone, drawn or pooled)
+                WeaponLoadout.ApplyModel(meshyGun);
+                for (int i = 0; i < squadAllies.Count; i++)
+                    if (squadAllies[i] != null) WeaponLoadout.ApplyModel(squadAllies[i].transform.Find("AssaultRifle_Meshy"));
+                foreach (PlayerSquadAlly pooled in allyPool)
+                    if (pooled != null) WeaponLoadout.ApplyModel(pooled.transform.Find("AssaultRifle_Meshy"));
             }
+        }
+
+        /// <summary>Scale of "Visual_Mob": 68 for the original soldier FBX, measured per hero model by HeroVisuals.</summary>
+        private float visualScale = 68.0f;
+
+        /// <summary>HeroVisuals swapped the body: re-hook the visual controller and re-clone the squad from the new leader.</summary>
+        public void OnVisualReplaced(float scale)
+        {
+            visualScale = scale;
+            cachedVisualMob = null;
+            cachedVisualCtrl = null;
+            nextVisualMobSearch = 0f;
+            // HomeScreen hides the runner's renderers; let Update hide the new body too
+            homeHiddenRenderers.Clear();
+            isHiddenForHomeScreen = false;
+            EnsureVisualController();
+
+            // allies are clones of the old body: replace them with the same number of new clones (no reserve change)
+            squadAllies.RemoveAll(s_isNullAlly);
+            int count = squadAllies.Count;
+            for (int i = 0; i < squadAllies.Count; i++) Destroy(squadAllies[i].gameObject);
+            squadAllies.Clear();
+            ClearAllyPool();
+            for (int i = 0; i < count; i++)
+            {
+                int before = squadAllies.Count;
+                SpawnSquadAlly();
+                if (squadAllies.Count == before) break;
+            }
+            UpdateSquadCountBadge();
         }
 
         public void EnsureVisualController()
@@ -1518,7 +1831,7 @@ namespace MobControl.Combat
             Transform visMob = transform.Find("Visual_Mob");
             if (visMob != null)
             {
-                visMob.localScale = Vector3.one * 68.0f;
+                visMob.localScale = Vector3.one * visualScale;
             }
 
             Transform muzzle = muzzleFirePoint != null ? muzzleFirePoint : (equippedWeaponInstance != null ? equippedWeaponInstance.transform.Find("MuzzleFirePoint") : null);
@@ -1654,7 +1967,7 @@ namespace MobControl.Combat
         }
 
         // ───────── Army Run (Level 1, Top War style) hooks ─────────
-        /// <summary>When true the leader's own bullets are off — ArmyRunLevel fires for the whole army.</summary>
+        /// <summary>When true the leader's own bullets are off (another system fires for the squad).</summary>
         public bool ExternalShootingControl { get; set; }
         private float defaultHorizontalLimit = -1f;
 
@@ -1662,13 +1975,13 @@ namespace MobControl.Combat
         {
             if (defaultHorizontalLimit < 0f) defaultHorizontalLimit = horizontalLimit;
             horizontalLimit = Mathf.Max(0.5f, limit);
-            targetX = Mathf.Clamp(targetX, -horizontalLimit, horizontalLimit);
+            targetX = ClampLaneX(targetX);
         }
 
         public void RestoreHorizontalLimit()
         {
             if (defaultHorizontalLimit > 0f) horizontalLimit = defaultHorizontalLimit;
-            targetX = Mathf.Clamp(targetX, -horizontalLimit, horizontalLimit);
+            targetX = ClampLaneX(targetX);
         }
 
         /// <summary>Removes the cloned PlayerSquadAlly soldiers (the army level draws its own lightweight crowd).</summary>

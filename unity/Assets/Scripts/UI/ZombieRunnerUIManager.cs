@@ -20,7 +20,7 @@ namespace MobControl.UI
     ///
     /// Auto-initializes at runtime if no UI is present!
     /// </summary>
-    public class ZombieRunnerUIManager : MonoBehaviour
+    public partial class ZombieRunnerUIManager : MonoBehaviour
     {
         public static ZombieRunnerUIManager Instance { get; private set; }
 
@@ -43,13 +43,13 @@ namespace MobControl.UI
 
         [Header("State")]
         [SerializeField] private ScreenState currentState = ScreenState.HomeScreen;
-        public bool IsModalOpen => currentState != ScreenState.Gameplay || isGamePaused;
+        public bool IsModalOpen => currentState != ScreenState.Gameplay || isGamePaused || isSceneReloading;
         public ScreenState CurrentState => currentState;
 
         [Header("Level Track Settings")]
         [SerializeField] private float levelFinishZ = 120.0f; // End of the zombie street
         [SerializeField] private int activeLevel = 1;
-        [SerializeField] private int totalLevels = 6;
+        [SerializeField] private int totalLevels = 10;   // 8 = the forest map's boss skull; 9+ = World 2 (Lost Jungle City map)
 
         [Header("Splash Settings")]
         [SerializeField] private float splashDurationSeconds = 2.8f;
@@ -97,6 +97,7 @@ namespace MobControl.UI
         [SerializeField] private GameObject splashPanel;
         [SerializeField] private GameObject levelSelectPanel;
         [SerializeField] private GameObject gameplayHudPanel;
+        public Transform GameplayHudRoot => gameplayHudPanel != null ? gameplayHudPanel.transform : null;
         [SerializeField] private GameObject victoryPanel;
         [SerializeField] private GameObject defeatPanel;
 
@@ -114,6 +115,8 @@ namespace MobControl.UI
         private Coroutine swipeFadeOutCoroutine;
 
         public bool IsWaitingForFirstSwipe => isWaitingForFirstSwipe;
+        /// <summary>A level intro cinematic is running: the swipe-to-start is held (and its prompt hidden) until it ends.</summary>
+        public static bool IntroPlaying;
 
         private class HeroData
         {
@@ -192,6 +195,8 @@ namespace MobControl.UI
             [System.NonSerialized] public Coroutine pulseCoroutine;
         }
         [SerializeField] private List<MapNodeItem> mapNodeItems = new List<MapNodeItem>();
+        private int lastMapNodeClickFrame = -1;
+        private readonly Dictionary<Transform, Coroutine> activeWobbleRoutines = new Dictionary<Transform, Coroutine>();
 
         public static bool startAtHomeScreen = true;
         public static bool startAtLevelMap = false;
@@ -378,6 +383,9 @@ namespace MobControl.UI
             Instance = this;
             DontDestroyOnLoad(gameObject);
             Application.runInBackground = true;
+            Application.targetFrameRate = 60;
+            QualitySettings.vSyncCount = 0;
+            Screen.sleepTimeout = SleepTimeout.NeverSleep;
 
             EnsureEventSystem();
             SceneManager.sceneLoaded -= OnSceneLoaded;
@@ -426,8 +434,22 @@ namespace MobControl.UI
 
         private void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
-            isSceneReloading = false;
             EnsureEventSystem();
+            // sceneLoaded fires BEFORE the new scene's Start() methods. If the level was set up right here,
+            // EndlessRoadManager.Start() would rebuild the track afterwards and switch the road back to running
+            // (the squad ran off with no input on Restart / Replay), and other Starts would undo the level setup.
+            // So wait one frame: the new scene initialises exactly like a fresh launch, then the level is set up.
+            if (sceneLoadedRoutine != null) StopCoroutine(sceneLoadedRoutine);
+            sceneLoadedRoutine = StartCoroutine(FinishSceneLoadNextFrame());
+        }
+
+        private Coroutine sceneLoadedRoutine;
+
+        private IEnumerator FinishSceneLoadNextFrame()
+        {
+            yield return null;
+            sceneLoadedRoutine = null;
+            isSceneReloading = false;
 
             // Re-cache player runner in newly loaded scene
             playerRunner = PlayerRunnerController.Instance != null 
@@ -499,6 +521,10 @@ namespace MobControl.UI
                 playerRunner.SetControllable(false);
             }
 
+            // A level added after the old last one was already beaten (saved stars): open it
+            int open = PlayerPrefs.GetInt(PREF_UNLOCKED_LEVEL, 1);
+            if (open < totalLevels && PlayerPrefs.GetInt(PREF_STARS_PREFIX + open, 0) > 0) PlayerPrefs.SetInt(PREF_UNLOCKED_LEVEL, open + 1);
+
             EnsureUIBuilt();
             if (mainCanvas != null)
             {
@@ -549,13 +575,27 @@ namespace MobControl.UI
             }
         }
 
+        // per-frame caches (performance): the HUD only touches UI when a value really changes — every change marks
+        // the canvas dirty and rebuilds its meshes
+        private CanvasScaler cachedDynScaler;
+        private Canvas cachedDynScalerCanvas;
+        private float lastWaveProgress = -1f;
+        private Image cachedHdFillImage;
+        private int lastHudHp = int.MinValue, lastHudMax = int.MinValue, lastGunSecs = -1;
+        private float lastHudProgressFill = -1f;
+
         private void Update()
         {
             TickDailyCountdown();
             HandlePauseInput();
             if (mainCanvas != null)
             {
-                CanvasScaler dynScaler = mainCanvas.GetComponent<CanvasScaler>();
+                if (cachedDynScaler == null || cachedDynScalerCanvas != mainCanvas)
+                {
+                    cachedDynScaler = mainCanvas.GetComponent<CanvasScaler>();
+                    cachedDynScalerCanvas = mainCanvas;
+                }
+                CanvasScaler dynScaler = cachedDynScaler;
                 if (dynScaler != null)
                 {
                     float curAsp = (float)Screen.width / Mathf.Max(1, Screen.height);
@@ -591,29 +631,58 @@ namespace MobControl.UI
             }
 
             // Waiting for initial swipe to begin the level
-            if (currentState == ScreenState.Gameplay && isWaitingForFirstSwipe)
+            if (currentState == ScreenState.Gameplay && isWaitingForFirstSwipe && !isSceneReloading && !LevelCover.IsUp && !IntroPlaying)
             {
-                if (HasAnySwipeStartInput())
+                if (!swipeStartArmed)
+                {
+                    // A touch / mouse press still held from the button that started the level is not a swipe
+                    if (!IsPointerHeld()) swipeStartArmed = true;
+                }
+                else if (HasAnySwipeStartInput())
                 {
                     StartGameplayFromWaiting();
                 }
             }
 
 #if UNITY_EDITOR
-            // Quick test shortcut: Press 'U' on Level Map to advance unlocked levels & preview earned stars
-            if (currentState == ScreenState.LevelMap && Input.GetKeyDown(KeyCode.U))
+            // Quick test shortcut: Press 'U' on Level Map to cycle unlocked levels (1..8 -> Boss cleared -> reset 1)
+            if (currentState == ScreenState.LevelMap && !worldTransitionPlaying && Input.GetKeyDown(KeyCode.U))
             {
                 int currentUnlocked = PlayerPrefs.GetInt(PREF_UNLOCKED_LEVEL, 1);
-                int next = (currentUnlocked >= 8) ? 1 : currentUnlocked + 1;
-                PlayerPrefs.SetInt(PREF_UNLOCKED_LEVEL, next);
-                for (int i = 1; i < next; i++)
+                if (currentUnlocked < totalLevels)
                 {
-                    int testStars = (i == 2 || i == 5) ? 2 : 3;
-                    PlayerPrefs.SetInt(PREF_STARS_PREFIX + i, testStars);
+                    int next = currentUnlocked + 1;
+                    PlayerPrefs.SetInt(PREF_UNLOCKED_LEVEL, next);
+                    for (int i = 1; i < next; i++)
+                    {
+                        int testStars = (i == 2 || i == 5) ? 2 : 3;
+                        PlayerPrefs.SetInt(PREF_STARS_PREFIX + i, testStars);
+                    }
+                    PlayerPrefs.Save();
+                    Debug.Log($"[ZombieRunnerUIManager] DEBUG (U pressed): Unlocked level set to {next}");
+                    UpdateLevelMapVisuals();
+                    ApplyWorldMapState();
                 }
-                PlayerPrefs.Save();
-                Debug.Log($"[ZombieRunnerUIManager] DEBUG (U pressed): Unlocked level set to {next}");
-                UpdateLevelMapVisuals();
+                else if (!World1Cleared)
+                {
+                    PlayerPrefs.SetInt(PREF_STARS_PREFIX + 8, 3);
+                    PlayerPrefs.SetInt(PREF_WORLD2_INTRO, 0);
+                    PlayerPrefs.Save();
+                    Debug.Log("[ZombieRunnerUIManager] DEBUG (U pressed): Boss cleared -> Triggering World 2 transition!");
+                    UpdateLevelMapVisuals();
+                    ApplyWorldMapState();
+                }
+                else
+                {
+                    PlayerPrefs.SetInt(PREF_UNLOCKED_LEVEL, 1);
+                    for (int i = 1; i <= totalLevels; i++) PlayerPrefs.DeleteKey(PREF_STARS_PREFIX + i);
+                    PlayerPrefs.DeleteKey(PREF_WORLD2_INTRO);
+                    PlayerPrefs.DeleteKey(PREF_MAP_WORLD);
+                    PlayerPrefs.Save();
+                    Debug.Log("[ZombieRunnerUIManager] DEBUG (U pressed): Reset progression to Level 1");
+                    UpdateLevelMapVisuals();
+                    ApplyWorldMapState();
+                }
             }
 #endif
             // Seamless Keyboard Navigation between screens for testing & play
@@ -625,20 +694,33 @@ namespace MobControl.UI
                     ShowZombieSquadLevelMap();
                     return;
                 }
-                else if (currentState == ScreenState.LevelMap)
+                else if (currentState == ScreenState.LevelMap && !cityViewActive && !worldTransitionPlaying)
                 {
-                    Debug.Log("[ZombieRunnerUIManager] Space/Return on LevelMap -> Launching Level 1 Road Battle!");
-                    StartMission(1);
+                    int unlocked = Mathf.Clamp(PlayerPrefs.GetInt(PREF_UNLOCKED_LEVEL, 1), 1, totalLevels);
+                    Debug.Log($"[ZombieRunnerUIManager] Space/Return on LevelMap -> Launching unlocked Level {unlocked}!");
+                    StartMission(unlocked);
                     return;
                 }
             }
-            for (int lvl = 1; lvl <= 8; lvl++)
+            if (currentState == ScreenState.LevelMap && !cityViewActive && !worldTransitionPlaying)
             {
-                if ((Input.GetKeyDown((KeyCode)((int)KeyCode.Alpha0 + lvl)) || Input.GetKeyDown((KeyCode)((int)KeyCode.Keypad0 + lvl))) && currentState == ScreenState.LevelMap)
+                int unlocked = Mathf.Clamp(PlayerPrefs.GetInt(PREF_UNLOCKED_LEVEL, 1), 1, totalLevels);
+                for (int lvl = 1; lvl <= 8; lvl++)
                 {
-                    Debug.Log($"[ZombieRunnerUIManager] Key '{lvl}' pressed on LevelMap -> Launching Level {lvl} Road Battle!");
-                    StartMission(lvl);
-                    return;
+                    if (Input.GetKeyDown((KeyCode)((int)KeyCode.Alpha0 + lvl)) || Input.GetKeyDown((KeyCode)((int)KeyCode.Keypad0 + lvl)))
+                    {
+                        if (lvl <= unlocked || lvl == 1)
+                        {
+                            Debug.Log($"[ZombieRunnerUIManager] Key '{lvl}' pressed on LevelMap -> Launching Level {lvl} Road Battle!");
+                            StartMission(lvl);
+                        }
+                        else
+                        {
+                            MobControl.Audio.ZombieSoundManager.Instance?.PlayUIError();
+                            ShowMapToast($"COMPLETE LEVEL {unlocked} FIRST!");
+                        }
+                        return;
+                    }
                 }
             }
             if (Input.GetKeyDown(KeyCode.M) && currentState != ScreenState.Gameplay)
@@ -658,6 +740,7 @@ namespace MobControl.UI
             }
             if ((Input.GetKeyDown(KeyCode.Escape) || Input.GetKeyDown(KeyCode.Backspace)) && currentState == ScreenState.LevelMap)
             {
+                AbortWorld2Transition();
                 ShowZombieSquadHomeScreen();
                 return;
             }
@@ -828,11 +911,26 @@ namespace MobControl.UI
                     }
                 }
             }
-            else if (currentState == ScreenState.LevelMap && levelMapPanel != null && levelMapPanel.activeInHierarchy && !isSceneReloading)
+            else if (currentState == ScreenState.LevelMap && levelMapPanel != null && levelMapPanel.activeInHierarchy && !isSceneReloading && !cityViewActive && !worldTransitionPlaying)
             {
-                if (Input.GetMouseButtonDown(0))
+                bool hasPointer = Input.GetMouseButtonDown(0);
+                Vector2 mousePos = Input.mousePosition;
+                if (!hasPointer && Input.touchCount > 0 && Input.GetTouch(0).phase == TouchPhase.Began)
                 {
-                    Vector2 mousePos = Input.mousePosition;
+                    hasPointer = true;
+                    mousePos = Input.GetTouch(0).position;
+                }
+                if (hasPointer && lastMapNodeClickFrame != Time.frameCount)
+                {
+                    // Never swallow taps meant for the World 2 switcher button on the Forest map
+                    if (forestToCityBtn != null && forestToCityBtn.activeInHierarchy)
+                    {
+                        RectTransform cityBtnRt = forestToCityBtn.GetComponent<RectTransform>();
+                        if (cityBtnRt != null && RectTransformUtility.RectangleContainsScreenPoint(cityBtnRt, mousePos, null))
+                        {
+                            return;
+                        }
+                    }
 
                     // 1. Back button direct screen rect check
                     if (levelMapBackBtnRect != null && RectTransformUtility.RectangleContainsScreenPoint(levelMapBackBtnRect, mousePos, null))
@@ -944,19 +1042,22 @@ namespace MobControl.UI
                     if (victoryNextRect != null && RectTransformUtility.RectangleContainsScreenPoint(victoryNextRect, mousePos, null))
                     {
                         Debug.Log("[ZombieRunnerUIManager] Victory Next clicked via direct screen click fallback!");
-                        OnNextLevelClicked();
+                        ZombieSoundManager.Instance?.PlayUIClick();
+                        ShowInterstitialThen(OnNextLevelClicked, always: true);   // same as the button: video ad before the next level
                         return;
                     }
                     else if (victoryReplayRect != null && RectTransformUtility.RectangleContainsScreenPoint(victoryReplayRect, mousePos, null))
                     {
                         Debug.Log("[ZombieRunnerUIManager] Victory Replay clicked via direct screen click fallback!");
-                        OnReplayClicked();
+                        ZombieSoundManager.Instance?.PlayUIClick();
+                        ShowInterstitialThen(OnReplayClicked);
                         return;
                     }
                     else if (victoryMenuRect != null && RectTransformUtility.RectangleContainsScreenPoint(victoryMenuRect, mousePos, null))
                     {
                         Debug.Log("[ZombieRunnerUIManager] Victory Menu clicked via direct screen click fallback!");
-                        OnReturnToMenuClicked();
+                        ZombieSoundManager.Instance?.PlayUIClick();
+                        ShowInterstitialThen(OnReturnToMenuClicked);
                         return;
                     }
                 }
@@ -2247,28 +2348,8 @@ namespace MobControl.UI
             });
             modularUpgradeBtnRect = respUpgBtn.GetComponent<RectTransform>();
 
-            // Center Hero Character Interactive Area (The authentic hero and squad are seamlessly rendered in the HD background)
-            GameObject heroObj = new GameObject("Modular_Hero_HitArea");
-            heroObj.transform.SetParent(homeScreenResponsiveContainer.transform, false);
-            RectTransform heroRt = heroObj.AddComponent<RectTransform>();
-            heroRt.anchorMin = new Vector2(0.5f, 0f);
-            heroRt.anchorMax = new Vector2(0.5f, 0f);
-            heroRt.pivot = new Vector2(0.5f, 0f);
-            heroRt.anchoredPosition = new Vector2(0f, 250f);
-            heroRt.sizeDelta = new Vector2(300f, 400f);
-
-            Image heroHitImg = heroObj.AddComponent<Image>();
-            heroHitImg.color = new Color(0f, 0f, 0f, 0f); // Completely transparent hit target over the hero
-            heroHitImg.raycastTarget = true;
-
-            // Tapping hero opens Characters screen
-            Button heroBtn = heroObj.AddComponent<Button>();
-            heroBtn.targetGraphic = heroHitImg;
-            heroBtn.onClick.AddListener(() =>
-            {
-                Debug.Log("[ZombieSquad] Hero tapped -> Opening Characters Screen!");
-                ShowZombieSquadCharactersScreen();
-            });
+            // (No invisible "tap the hero" area any more: it started right above PLAY, so taps just above the button
+            //  opened the Characters screen. Characters has its own button in the left column.)
 
             // Bottom PLAY Button
             Sprite playSprite = LoadSpriteFromUI(
@@ -2715,7 +2796,7 @@ namespace MobControl.UI
                     item.numberText.gameObject.SetActive(false);
                     item.button.interactable = true;
 
-                    if (unlockedLevel >= 8)
+                    if (unlockedLevel >= 8 && !World1Cleared)
                     {
                         // Unlocked Boss! Add subtle pulse animation on the skull
                         item.pulseCoroutine = StartCoroutine(PulseActiveNode(item.rootObj.transform));
@@ -2926,6 +3007,10 @@ namespace MobControl.UI
 
         private void OnMapNodeClicked(int levelNumber, Transform nodeTransform)
         {
+            if (cityViewActive || worldTransitionPlaying) return;
+            if (lastMapNodeClickFrame == Time.frameCount) return;
+            lastMapNodeClickFrame = Time.frameCount;
+
             int unlockedLevel = PlayerPrefs.GetInt(PREF_UNLOCKED_LEVEL, 1);
             if (unlockedLevel < 1) unlockedLevel = 1;
 
@@ -2942,26 +3027,43 @@ namespace MobControl.UI
             {
                 // Locked!
                 Debug.Log($"[ZombieSquad] Level {levelNumber} is LOCKED! Complete Level {unlockedLevel} first.");
-                if (nodeTransform != null)
-                {
-                    StartCoroutine(WobbleShake(nodeTransform, 0.25f));
-                }
+                MobControl.Audio.ZombieSoundManager.Instance?.PlayUIError();
+                ShowMapToast($"COMPLETE LEVEL {unlockedLevel} FIRST!");
+                TriggerLockedWobble(nodeTransform);
             }
+        }
+
+        private void TriggerLockedWobble(Transform tr)
+        {
+            if (tr == null) return;
+            if (activeWobbleRoutines.TryGetValue(tr, out Coroutine prevWobble) && prevWobble != null)
+            {
+                StopCoroutine(prevWobble);
+            }
+            activeWobbleRoutines[tr] = StartCoroutine(WobbleShake(tr, 0.25f));
         }
 
         private IEnumerator WobbleShake(Transform tr, float duration)
         {
             if (tr == null) yield break;
+            RectTransform rt = tr as RectTransform;
+            if (rt != null) rt.anchoredPosition = Vector2.zero;
             Vector3 originalPos = tr.localPosition;
             float elapsed = 0f;
             while (elapsed < duration)
             {
+                if (tr == null) yield break;
                 elapsed += Time.unscaledDeltaTime;
                 float offset = Mathf.Sin(elapsed * 45f) * 10f * (1f - (elapsed / duration));
                 tr.localPosition = originalPos + new Vector3(offset, 0, 0);
                 yield return null;
             }
-            tr.localPosition = originalPos;
+            if (tr != null)
+            {
+                tr.localPosition = originalPos;
+                if (rt != null) rt.anchoredPosition = Vector2.zero;
+                activeWobbleRoutines.Remove(tr);
+            }
         }
 
         #region Zombie Squad Characters Screen
@@ -3064,7 +3166,7 @@ namespace MobControl.UI
         private RectTransform settingsDialogRt;
         private CanvasGroup settingsCanvasGroup;
         private Coroutine settingsPopRoutine;
-        private SettingsToggleRefs settingsMusicToggle, settingsSfxToggle, settingsVibToggle;
+        private SettingsToggleRefs settingsMusicToggle, settingsSfxToggle, settingsVibToggle, settingsStyleToggle;
         private Image settingsMusicIcon, settingsSfxIcon, settingsVibIcon;
 
         private const string PREF_VIBRATION = "ZombieSquad_Vibration";
@@ -3219,6 +3321,13 @@ namespace MobControl.UI
             SetSettingsToggle(settingsMusicToggle, music);
             SetSettingsToggle(settingsSfxToggle, sfx);
             SetSettingsToggle(settingsVibToggle, vib);
+            if (settingsStyleToggle != null)   // TEMPORARY A/B sound test
+            {
+                bool b = snd != null && snd.SoundStyle == 1;
+                SetMenuSprite(settingsStyleToggle.bg, b ? "Menu_Btn_Blue" : "Menu_Btn_Green");
+                settingsStyleToggle.label.text = b ? "SET B" : "SET A";
+                StyleShopTmp(settingsStyleToggle.label, b ? new Color(0.03f, 0.10f, 0.35f, 1f) : new Color(0.03f, 0.25f, 0.07f, 1f), 0.26f, false);
+            }
             SetMenuSprite(settingsMusicIcon, music ? "Menu_Btn_Music_On" : "Menu_Btn_Music_Off");
             SetMenuSprite(settingsSfxIcon, sfx ? "Menu_Btn_Sound_On" : "Menu_Btn_Sound_Off");
             if (settingsVibIcon != null) settingsVibIcon.color = vib ? Color.white : new Color(0.55f, 0.6f, 0.7f, 1f);
@@ -3285,14 +3394,14 @@ namespace MobControl.UI
 
             RectTransform root = NewShopRect("Dialog", body);
             ShopResponsiveFitter fit = root.gameObject.AddComponent<ShopResponsiveFitter>();
-            fit.designSize = new Vector2(820f, 960f);
+            fit.designSize = new Vector2(820f, 1110f);
             fit.maxScale = 1.2f;
             fit.Apply(true);
             settingsDialogRt = root;
 
             Image frame = NewShopImage("Frame", root, "Shop_Panel_Frame", false, true); // raycast: taps on the card don't close it
             frame.type = Image.Type.Sliced;
-            ShopPlaceTopLeft(frame.rectTransform, 0f, 60f, 820f, 900f);
+            ShopPlaceTopLeft(frame.rectTransform, 0f, 60f, 820f, 1050f);
 
             Image banner = NewMenuImage("Banner", root, "Menu_Banner", false);
             banner.type = Image.Type.Sliced;
@@ -3328,6 +3437,16 @@ namespace MobControl.UI
             {
                 ToggleVibration();
                 MobControl.Audio.ZombieSoundManager.Instance?.PlayUIClick();
+            });
+            y += 150f;
+            // TEMPORARY A/B sound test — remove this row (and the CasualB set or the Casual set) once a set is chosen
+            settingsStyleToggle = CreateSettingsRow(root, "Row_SoundStyle", y, "SOUND STYLE", "A: Marimba  •  B: Arcade (test)", out Image styleIcon, "Menu_Btn_Music_On", () =>
+            {
+                var snd = MobControl.Audio.ZombieSoundManager.Instance;
+                if (snd == null) return;
+                snd.ToggleSoundStyle();
+                snd.PlayGatePass();   // instant preview of the new set
+                UpdateSettingsVisuals();
             });
             y += 175f;
 
@@ -4131,6 +4250,7 @@ namespace MobControl.UI
                 PlayerPrefs.SetInt(prefKey, currentLevel);
                 PlayerPrefs.Save();
                 Debug.Log($"[ZombieSquad] Upgraded {key} to Level {currentLevel}!");
+                ApplyLoadoutToPlayer();
                 UpdateAllCurrencyDisplays();
                 UpdateUpgradeScreenVisuals();
 
@@ -4217,7 +4337,8 @@ namespace MobControl.UI
             return null;
         }
 
-        private static readonly string[] s_weaponKeys = new string[] { "AssaultRifle", "Shotgun", "Sniper", "Minigun" };
+        // Assault rifle only (user, 1 Dec 2026: Shotgun / Sniper / Minigun removed)
+        private static readonly string[] s_weaponKeys = MobControl.Combat.WeaponLoadout.Keys;
 
         private Sprite LoadWeaponSprite(string weaponKey)
         {
@@ -4301,8 +4422,11 @@ namespace MobControl.UI
             weaponChamberImg.preserveAspect = true;
             weaponChamberImg.raycastTarget = false;
 
-            CreateMenuArrow(scRt, "Btn_Prev_Weapon", "Menu_Arrow_Left", 30f, scH * 0.5f, () => CycleWeapon(-1));
-            CreateMenuArrow(scRt, "Btn_Next_Weapon", "Menu_Arrow_Right", scW - 30f - 96f, scH * 0.5f, () => CycleWeapon(1));
+            if (s_weaponKeys.Length > 1)
+            {
+                CreateMenuArrow(scRt, "Btn_Prev_Weapon", "Menu_Arrow_Left", 30f, scH * 0.5f, () => CycleWeapon(-1));
+                CreateMenuArrow(scRt, "Btn_Next_Weapon", "Menu_Arrow_Right", scW - 30f - 96f, scH * 0.5f, () => CycleWeapon(1));
+            }
 
             // 2. Title banner: name + level badge
             Image banner = NewMenuImage("TitleBanner", root, "Menu_Banner", false);
@@ -4413,7 +4537,8 @@ namespace MobControl.UI
             for (int i = 0; i < s_weaponKeys.Length; i++)
             {
                 string key = s_weaponKeys[i];
-                float cx = scX + i * (cw + cgap);
+                float rowW = s_weaponKeys.Length * cw + (s_weaponKeys.Length - 1) * cgap;
+                float cx = scX + (scW - rowW) * 0.5f + i * (cw + cgap);
                 Image card = NewMenuImage("Btn_Weapon_" + key, root, "Menu_Card_Frame", false, true);
                 RectTransform cRt = card.rectTransform;
                 ShopPlaceTopLeft(cRt, cx, cy, cw, chh);
@@ -4471,10 +4596,19 @@ namespace MobControl.UI
             SelectWeapon(s_weaponKeys[idx]);
         }
 
+        /// <summary>Menu choices (gun, weapon + squad upgrades) take effect in gameplay right away, gun model included.</summary>
+        private void ApplyLoadoutToPlayer()
+        {
+            MobControl.Combat.WeaponLoadout.Refresh();
+            if (playerRunner == null) playerRunner = FindFirstObjectByType<PlayerRunnerController>();
+            if (playerRunner != null) playerRunner.ApplyEquippedHeroStats();
+        }
+
         public void SelectWeapon(string weaponKey)
         {
             PlayerPrefs.SetString("ZombieSquad_SelectedWeapon", weaponKey);
             PlayerPrefs.Save();
+            ApplyLoadoutToPlayer();
             Debug.Log($"[ZombieSquad] Selected Weapon: {weaponKey}");
             UpdateWeaponsScreenVisuals();
 
@@ -4503,6 +4637,7 @@ namespace MobControl.UI
                 PlayerPrefs.SetInt(prefKey, currentLevel);
                 PlayerPrefs.Save();
                 Debug.Log($"[ZombieSquad] Upgraded {currentWeapon} {statName} to Level {currentLevel}!");
+                ApplyLoadoutToPlayer();
                 UpdateWeaponsScreenVisuals();
 
                 if (MobControl.Audio.ZombieSoundManager.Instance != null)
@@ -6133,11 +6268,11 @@ namespace MobControl.UI
             RectTransform gRt = grid.AddComponent<RectTransform>();
             gRt.anchorMin = new Vector2(0.5f, 0.5f);
             gRt.anchorMax = new Vector2(0.5f, 0.5f);
-            gRt.sizeDelta = new Vector2(800, 950);
+            gRt.sizeDelta = new Vector2(800, 980);
             gRt.anchoredPosition = new Vector2(0, -40);
 
             VerticalLayoutGroup vlg = grid.AddComponent<VerticalLayoutGroup>();
-            vlg.spacing = 24;
+            vlg.spacing = 6;   // eight mission cards
             vlg.childAlignment = TextAnchor.UpperCenter;
             vlg.childControlWidth = true;
             vlg.childControlHeight = false;
@@ -6496,14 +6631,26 @@ namespace MobControl.UI
             if (playerRunner == null) return;
             int hp = Mathf.Max(0, playerRunner.Health);
             int max = Mathf.Max(1, playerRunner.MaxHealth);
-            if (hudHealthText != null) hudHealthText.text = $"HP {hp} / {max}";
+            if (hp != lastHudHp || max != lastHudMax)
+            {
+                if (hudHealthText != null) hudHealthText.text = $"HP {hp} / {max}";
+                if (hudHealthFill != null)
+                    hudHealthFill.rectTransform.anchorMax = new Vector2(Mathf.Max(0.06f, Mathf.Clamp01((float)hp / max)), 1f);
+                lastHudMax = max;
+            }
             if (hudProgressHDFillRt != null && hudProgressBarFill != null)
-                hudProgressHDFillRt.anchorMax = new Vector2(Mathf.Max(0.05f, Mathf.Clamp01(hudProgressBarFill.fillAmount)), 1f);
-            if (hudHealthFill != null)
-                hudHealthFill.rectTransform.anchorMax = new Vector2(Mathf.Max(0.06f, Mathf.Clamp01((float)hp / max)), 1f);
+            {
+                float f = Mathf.Max(0.05f, Mathf.Clamp01(hudProgressBarFill.fillAmount));
+                if (Mathf.Abs(f - lastHudProgressFill) > 0.002f)
+                {
+                    lastHudProgressFill = f;
+                    hudProgressHDFillRt.anchorMax = new Vector2(f, 1f);
+                }
+            }
             if (hudHeartRt != null && hudLastHealth >= 0 && hp < hudLastHealth)
                 StartCoroutine(PunchScale(hudHeartRt, 0.18f, null)); // heart flinches on damage
             hudLastHealth = hp;
+            lastHudHp = hp;
         }
 
         private void BuildGameplayHudPanel(Transform canvasRoot)
@@ -6659,6 +6806,7 @@ namespace MobControl.UI
 
             if (swipeToStartPromptObj != null)
             {
+                StyleSwipePrompt();
                 swipeToStartPromptObj.SetActive(true);
                 if (swipeToStartCanvasGroup != null)
                 {
@@ -6670,6 +6818,7 @@ namespace MobControl.UI
                 }
 
                 isWaitingForFirstSwipe = true;
+                swipeStartArmed = false;   // the finger that tapped Retry / Replay / the map node must lift first
 
                 if (swipePromptAnimCoroutine != null) StopCoroutine(swipePromptAnimCoroutine);
                 swipePromptAnimCoroutine = StartCoroutine(SwipeToStartAnimationRoutine());
@@ -6681,16 +6830,19 @@ namespace MobControl.UI
             while (isWaitingForFirstSwipe && swipeToStartPromptObj != null && swipeToStartPromptObj.activeSelf)
             {
                 float time = Time.unscaledTime;
+                // a level intro cinematic is playing: the prompt waits hidden, then fades in
+                if (swipeToStartCanvasGroup != null)
+                    swipeToStartCanvasGroup.alpha = Mathf.MoveTowards(swipeToStartCanvasGroup.alpha, IntroPlaying ? 0f : 1f, Time.unscaledDeltaTime * 4f);
 
                 // 1. Soothing breathing opacity for title & subtitle (white with gentle soft pulse)
-                float breathAlpha = 0.72f + 0.20f * Mathf.Sin(time * 3.0f);
+                float breathAlpha = 0.88f + 0.12f * Mathf.Sin(time * 3.0f);   // crisp, readable (home-page style text)
                 if (swipePromptTitleText != null)
                 {
                     swipePromptTitleText.color = new Color(1f, 1f, 1f, breathAlpha);
                 }
                 if (swipePromptSubText != null)
                 {
-                    swipePromptSubText.color = new Color(1f, 1f, 1f, breathAlpha * 0.60f);
+                    swipePromptSubText.color = new Color(1f, 0.86f, 0.3f, breathAlpha);
                 }
 
                 // 2. Gliding dot sweeps smoothly left and right
@@ -6705,12 +6857,12 @@ namespace MobControl.UI
                 if (swipeLeftChevrons != null)
                 {
                     swipeLeftChevrons.rectTransform.anchoredPosition = new Vector2(-160f - nudge, 0f);
-                    swipeLeftChevrons.color = new Color(1f, 1f, 1f, 0.48f + 0.35f * Mathf.Clamp01(-Mathf.Sin(time * 3.2f)));
+                    swipeLeftChevrons.color = new Color(1f, 0.86f, 0.3f, 0.48f + 0.35f * Mathf.Clamp01(-Mathf.Sin(time * 3.2f)));
                 }
                 if (swipeRightChevrons != null)
                 {
                     swipeRightChevrons.rectTransform.anchoredPosition = new Vector2(160f + nudge, 0f);
-                    swipeRightChevrons.color = new Color(1f, 1f, 1f, 0.48f + 0.35f * Mathf.Clamp01(Mathf.Sin(time * 3.2f)));
+                    swipeRightChevrons.color = new Color(1f, 0.86f, 0.3f, 0.48f + 0.35f * Mathf.Clamp01(Mathf.Sin(time * 3.2f)));
                 }
 
                 yield return null;
@@ -6783,9 +6935,6 @@ namespace MobControl.UI
             {
                 MobControl.Crowd.ZombieRoadWaveSpawner.Instance.StartSpawning();
             }
-
-            // 4. Army Run level starts marching
-            MobControl.Level.ArmyRunLevel.OnGameplayStarted(activeLevel);
         }
 
         private IEnumerator FadeOutSwipePromptRoutine()
@@ -6811,6 +6960,15 @@ namespace MobControl.UI
 
             swipeToStartCanvasGroup.alpha = 0f;
             swipeToStartPromptObj.SetActive(false);
+        }
+
+        private bool swipeStartArmed;
+        /// <summary>False until every finger / mouse button that was down when the level appeared has been released.</summary>
+        public bool IsSwipeStartArmed => swipeStartArmed && !isSceneReloading && !LevelCover.IsUp;
+
+        private static bool IsPointerHeld()
+        {
+            return Input.touchCount > 0 || Input.GetMouseButton(0);
         }
 
         public bool HasAnySwipeStartInput()
@@ -6857,22 +7015,28 @@ namespace MobControl.UI
         public void UpdateWaveProgress(float progress)
         {
             if (isBossPhase) return;
+            // called every frame by the wave routines: skip tiny changes (each change rebuilds the HUD canvas)
+            progress = Mathf.Clamp01(progress);
+            if (lastWaveProgress >= 0f && Mathf.Abs(progress - lastWaveProgress) < 0.004f && progress < 1f && progress > 0f) return;
+            int prevRemaining = lastWaveProgress < 0f ? -1 : Mathf.Max(0, Mathf.CeilToInt(30f * (1f - lastWaveProgress)));
+            lastWaveProgress = progress;
 
             if (hudProgressBarFill != null)
             {
-                hudProgressBarFill.fillAmount = Mathf.Clamp01(progress);
+                hudProgressBarFill.fillAmount = progress;
                 hudProgressBarFill.color = Color.white; // Preserve glossy texture sprite
             }
             if (hudProgressHDFillRt != null)
             {
-                Image hdFill = hudProgressHDFillRt.GetComponent<Image>();
-                if (hdFill != null) hdFill.color = Color.white;
+                if (cachedHdFillImage == null) cachedHdFillImage = hudProgressHDFillRt.GetComponent<Image>();
+                if (cachedHdFillImage != null) cachedHdFillImage.color = Color.white;
             }
 
             if (hudProgressBarLabel != null && hudProgressBarLabel.gameObject.activeSelf)
             {
                 int remaining = Mathf.Max(0, Mathf.CeilToInt(30f * (1f - progress)));
-                hudProgressBarLabel.text = remaining > 0 ? $"HORDE: {remaining}s" : "BOSS ARRIVING!";
+                if (remaining != prevRemaining)
+                    hudProgressBarLabel.text = remaining > 0 ? $"HORDE: {remaining}s" : "BOSS ARRIVING!";
             }
         }
 
@@ -6953,34 +7117,153 @@ namespace MobControl.UI
             TriggerVictory();
         }
 
+        // ── HUD pop / banner ──
+        // Banners (sector/wave titles, alerts, "CLEARED") play one after another and are never cut short; a quick
+        // "×2" / "+12" pop never interrupts a banner (it used to: two pops on the same text object hid each other).
+        private enum PopStyle { Quick, Gold, Alert, Success }
+        private readonly System.Collections.Generic.Queue<string> popQueue = new System.Collections.Generic.Queue<string>();
+        private Coroutine popRoutine;
+        private bool popIsBanner;
+        private float popBusyUntil;
+
+        private static PopStyle PopStyleOf(string text)
+        {
+            string u = text.ToUpperInvariant();
+            if (u.Contains("BOSS") || u.Contains("ALERT") || u.Contains("MECH!") || u.StartsWith("FINAL"))
+                return u.Contains("DESTROYED") || u.Contains("DOWN") ? PopStyle.Success : PopStyle.Alert;
+            if (u.Contains("CLEARED") || u.Contains("DESTROYED") || u.Contains("RESCUED") || u.StartsWith("EXIT OPEN") || u.Contains("GATE OPEN"))
+                return PopStyle.Success;
+            if (u.StartsWith("WAVE") || u.StartsWith("SECTOR") || u.StartsWith("LEVEL") || u.StartsWith("MOVE UP") || u.StartsWith("ADVANCE"))
+                return PopStyle.Gold;
+            return PopStyle.Quick;
+        }
+
         public void ShowMultiplierPop(string text = "×2")
         {
-            if (multiplierPopObj != null)
+            if (multiplierPopObj == null || string.IsNullOrEmpty(text)) return;
+            bool banner = PopStyleOf(text) != PopStyle.Quick;
+            bool busy = popRoutine != null && Time.time < popBusyUntil;
+            if (busy && popIsBanner)
             {
-                StartCoroutine(MultiplierPopCoroutine(text));
+                if (banner && popQueue.Count < 3) popQueue.Enqueue(text);   // shown right after the current one
+                return;                                                     // quick pops never cut a banner short
             }
+            if (popRoutine != null && !busy) popQueue.Clear();   // stale: that pop was stopped mid-way (HUD hidden)
+            if (popRoutine != null) StopCoroutine(popRoutine);
+            popRoutine = StartCoroutine(MultiplierPopCoroutine(text));
         }
 
         private IEnumerator MultiplierPopCoroutine(string text)
         {
             if (multiplierPopObj == null) yield break;
+            StyleHudBannerText();
             multiplierPopText.text = text;
             multiplierPopObj.SetActive(true);
 
+            // banners stay readable longer than a quick "×2" pop; two-line banners longer still
+            PopStyle style = PopStyleOf(text);
+            bool banner = style != PopStyle.Quick;
+            bool twoLine = text.IndexOf('\n') >= 0;
+            switch (style)
+            {
+                case PopStyle.Gold:
+                    multiplierPopText.colorGradient = new VertexGradient(new Color(1f, 0.98f, 0.8f), new Color(1f, 0.98f, 0.8f), new Color(1f, 0.72f, 0.1f), new Color(1f, 0.72f, 0.1f));
+                    break;
+                case PopStyle.Alert:
+                    multiplierPopText.colorGradient = new VertexGradient(new Color(1f, 0.93f, 0.6f), new Color(1f, 0.93f, 0.6f), new Color(1f, 0.25f, 0.1f), new Color(1f, 0.25f, 0.1f));
+                    break;
+                case PopStyle.Success:
+                    multiplierPopText.colorGradient = new VertexGradient(new Color(0.92f, 1f, 0.88f), new Color(0.92f, 1f, 0.88f), new Color(0.25f, 0.95f, 0.4f), new Color(0.25f, 0.95f, 0.4f));
+                    break;
+                default:
+                    multiplierPopText.colorGradient = new VertexGradient(Color.white, Color.white, new Color(0.55f, 1f, 0.95f), new Color(0.55f, 1f, 0.95f));
+                    break;
+            }
+            float duration = !banner ? 0.6f : twoLine ? 1.7f : 1.35f;
+            float popIn = banner ? 0.22f : 0.2f;
+            popIsBanner = banner;
+            popBusyUntil = Time.time + duration + 0.1f;
+
             float elapsed = 0f;
-            float duration = 0.50f; // Exactly 0.5s pop duration as requested
             while (elapsed < duration)
             {
                 elapsed += Time.deltaTime;
-                float t = elapsed / duration;
-                float scale = (t < 0.4f)
-                    ? Mathf.Lerp(0.5f, 1.6f, t / 0.4f)
-                    : Mathf.Lerp(1.6f, 1.0f, (t - 0.4f) / 0.6f);
+                float scale;
+                if (elapsed < popIn) scale = Mathf.Lerp(0.4f, 1.18f, elapsed / popIn);                       // punch in
+                else if (elapsed < popIn + 0.12f) scale = Mathf.Lerp(1.18f, 1f, (elapsed - popIn) / 0.12f);  // settle
+                else scale = 1f;
+                float fadeStart = duration - 0.25f;
+                float a = elapsed > fadeStart ? Mathf.Clamp01(1f - (elapsed - fadeStart) / 0.25f) : 1f;
                 multiplierPopRect.localScale = Vector3.one * scale;
+                multiplierPopText.alpha = a;
                 yield return null;
             }
 
+            multiplierPopText.alpha = 1f;
             multiplierPopObj.SetActive(false);
+            popRoutine = null;
+            popIsBanner = false;
+            if (popQueue.Count > 0) popRoutine = StartCoroutine(MultiplierPopCoroutine(popQueue.Dequeue()));
+        }
+
+        // Same look as the home page / shop text: Fredoka Bold, white face, dark navy outline, soft drop shadow.
+        private bool hudBannerStyled;
+        private void StyleHudBannerText()
+        {
+            if (hudBannerStyled || multiplierPopText == null) return;
+            hudBannerStyled = true;
+            multiplierPopRect.sizeDelta = new Vector2(760f, 170f);   // "FINAL WAVE" used to overflow the 320 px box
+            var rt = multiplierPopText.rectTransform;
+            rt.anchorMin = Vector2.zero; rt.anchorMax = Vector2.one;
+            rt.offsetMin = Vector2.zero; rt.offsetMax = Vector2.zero;
+            multiplierPopText.textWrappingMode = TextWrappingModes.NoWrap;
+            multiplierPopText.enableAutoSizing = true;
+            multiplierPopText.fontSizeMin = 40f;
+            multiplierPopText.fontSizeMax = 104f;
+            multiplierPopText.characterSpacing = 3f;
+            multiplierPopText.color = Color.white;
+            multiplierPopText.enableVertexGradient = true;
+            StyleShopTmp(multiplierPopText, new Color(0.02f, 0.08f, 0.32f, 1f), 0.26f, true);
+        }
+
+        private bool swipePromptStyled;
+        private void StyleSwipePrompt()
+        {
+            if (swipePromptStyled || swipeToStartPromptObj == null) return;
+            swipePromptStyled = true;
+            var bg = swipeToStartPromptObj.GetComponent<Image>();
+            if (bg != null) bg.color = new Color(0.03f, 0.10f, 0.32f, 0.62f);   // home-page navy
+            if (swipePromptTitleText != null)
+            {
+                swipePromptTitleText.text = "SWIPE LEFT / RIGHT";
+                swipePromptTitleText.color = Color.white;
+                swipePromptTitleText.characterSpacing = 2f;
+                swipePromptTitleText.textWrappingMode = TextWrappingModes.NoWrap;
+                swipePromptTitleText.enableAutoSizing = true;
+                swipePromptTitleText.fontSizeMin = 14f;
+                swipePromptTitleText.fontSizeMax = 26f;
+                swipePromptTitleText.rectTransform.sizeDelta = new Vector2(270f, 34f);
+                swipePromptTitleText.rectTransform.anchoredPosition = new Vector2(0f, 6f);
+                StyleShopTmp(swipePromptTitleText, new Color(0.02f, 0.08f, 0.32f, 1f), 0.24f, true);
+            }
+            if (swipePromptSubText != null)
+            {
+                swipePromptSubText.color = new Color(1f, 0.86f, 0.3f, 1f);   // warm yellow accent
+                swipePromptSubText.characterSpacing = 4f;
+                swipePromptSubText.textWrappingMode = TextWrappingModes.NoWrap;
+                swipePromptSubText.enableAutoSizing = true;
+                swipePromptSubText.fontSizeMin = 10f;
+                swipePromptSubText.fontSizeMax = 15f;
+                swipePromptSubText.rectTransform.sizeDelta = new Vector2(270f, 22f);
+                swipePromptSubText.rectTransform.anchoredPosition = new Vector2(0f, -20f);
+                StyleShopTmp(swipePromptSubText, new Color(0.02f, 0.08f, 0.32f, 1f), 0.22f, false);
+            }
+            foreach (var ch in new[] { swipeLeftChevrons, swipeRightChevrons })
+            {
+                if (ch == null) continue;
+                ch.color = new Color(1f, 0.86f, 0.3f, 0.95f);
+                StyleShopTmp(ch, new Color(0.02f, 0.08f, 0.32f, 1f), 0.22f, false);
+            }
         }
 
         private void EnsureGunUpgradeTimerBadge()
@@ -7068,9 +7351,13 @@ namespace MobControl.UI
             {
                 if (remaining > 0f)
                 {
-                    if (!hudGunUpgradeBadgeObj.activeSelf) hudGunUpgradeBadgeObj.SetActive(true);
+                    if (!hudGunUpgradeBadgeObj.activeSelf) { hudGunUpgradeBadgeObj.SetActive(true); lastGunSecs = -1; }
                     int secs = Mathf.CeilToInt(remaining);
-                    hudGunUpgradeText.text = $"{secs}s REMAINING";
+                    if (secs != lastGunSecs)
+                    {
+                        lastGunSecs = secs;
+                        hudGunUpgradeText.text = $"{secs}s REMAINING";
+                    }
                 }
                 else
                 {
@@ -7461,7 +7748,7 @@ namespace MobControl.UI
             victoryNextButton.onClick.AddListener(() =>
             {
                 ZombieSoundManager.Instance?.PlayUIClick();
-                OnNextLevelClicked();
+                ShowInterstitialThen(OnNextLevelClicked, always: true);   // level won → interstitial before every next level
             });
 
             // 7. Interactive Button 2: REPLAY MISSION (Blue 3D Button)
@@ -7489,7 +7776,7 @@ namespace MobControl.UI
             replayBtn.onClick.AddListener(() =>
             {
                 ZombieSoundManager.Instance?.PlayUIClick();
-                OnReplayClicked();
+                ShowInterstitialThen(OnReplayClicked);
             });
 
             // 8. Interactive Button 3: MISSION MENU (Slate Blue Button)
@@ -7517,8 +7804,10 @@ namespace MobControl.UI
             menuBtn.onClick.AddListener(() =>
             {
                 ZombieSoundManager.Instance?.PlayUIClick();
-                OnReturnToMenuClicked();
+                ShowInterstitialThen(OnReturnToMenuClicked);
             });
+
+            OnVictoryPanelBuilt();   // rebuilt card: the x3 coins row is re-assembled on the next victory
         }
 
         public void RebuildDefeatPanel()
@@ -7771,6 +8060,8 @@ namespace MobControl.UI
                 MobControl.Audio.ZombieSoundManager.Instance.SetGameplayCombatMode(inCombat);
             }
 
+            UpdateHomeBanner();   // small AdMob banner at the top of the home screen only
+
             Debug.Log($"[ZombieRunnerUIManager] SwitchToPanel -> Target: {(targetPanel != null ? targetPanel.name : "NULL")}, CurrentState: {currentState}");
 
             // 1. Purge any duplicate canvases in scene/DontDestroyOnLoad
@@ -7797,7 +8088,11 @@ namespace MobControl.UI
 
             // 3. Explicitly set every known panel field to inactive if it's not the target
             if (homeScreenPanel != null && homeScreenPanel != targetPanel) homeScreenPanel.SetActive(false);
-            if (levelMapPanel != null && levelMapPanel != targetPanel) levelMapPanel.SetActive(false);
+            if (levelMapPanel != null && levelMapPanel != targetPanel)
+            {
+                AbortWorld2Transition();
+                levelMapPanel.SetActive(false);
+            }
             if (charactersPanel != null && charactersPanel != targetPanel) charactersPanel.SetActive(false);
             if (upgradePanel != null && upgradePanel != targetPanel) upgradePanel.SetActive(false);
             if (weaponsPanel != null && weaponsPanel != targetPanel) weaponsPanel.SetActive(false);
@@ -7941,6 +8236,7 @@ namespace MobControl.UI
             SwitchToPanel(levelMapPanel);
             EnsureLevelMapBound();
             UpdateLevelMapVisuals();
+            ApplyWorldMapState();   // boss cross, world-2 city map + the chopper story beat (CityMap.cs)
         }
 
         public void ShowZombieSquadCharactersScreen()
@@ -8187,9 +8483,12 @@ namespace MobControl.UI
                 "OUTBREAK STREET",
                 "IRON GATES RUN",
                 "HORDE RUSH",
-                "TOXIC INFESTATION",
-                "MUTANT CROSSING",
-                "THE FINAL ESCAPE"
+                "HAUNTED GRAVEYARD",
+                "SANDSTORM TITAN",
+                "FROZEN PASS",
+                "FROZEN LAKE",
+                "THE OVERLORD",
+                "OCEAN BRIDGE"
             };
 
             for (int i = 1; i <= totalLevels; i++)
@@ -8287,38 +8586,132 @@ namespace MobControl.UI
             return cardObj;
         }
 
+        /// <summary>Which content a played level number uses: Level 1 → Overgrown Highway (content 2), Level 2 → 3, …</summary>
+        public static int ContentLevelFor(int levelNumber) => Mathf.Max(1, levelNumber) + 1;
+
+        /// <summary>The removed Army Run Level 1 left saved objects in the scene (old environment, director, pool):
+        /// clear them so none of its geometry shows up in the new Level 1.</summary>
+        private static void RemoveLeftoverArmyRunObjects()
+        {
+            var scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+            if (!scene.IsValid()) return;
+            var stack = new System.Collections.Generic.Stack<Transform>();
+            foreach (var go in scene.GetRootGameObjects()) stack.Push(go.transform);
+            while (stack.Count > 0)
+            {
+                var t = stack.Pop();
+                if (t == null) continue;
+                string n = t.name;
+                if (n == "ArmyRun_Environment" || n == "ArmyRunLevel_Director" || n == "ArmyRun_Pool" || n == "ArmyRun_Root" || n == "ArmyRun_UI")
+                {
+                    Destroy(t.gameObject);
+                    continue;
+                }
+                for (int i = 0; i < t.childCount; i++) stack.Push(t.GetChild(i));
+            }
+        }
+
         public void StartMission(int levelNumber)
         {
+            // static picture over the screen while the level is built, so nothing pops in (fades in LevelReady)
+            LevelCover.Show(levelNumber);
             activeLevel = levelNumber;
             isFinishedHandled = false;
             isGameActive = true;
             currentState = ScreenState.Gameplay;
+            ResetAdRunState();   // one rewarded second chance per run
 
             if (MobControl.Level.HomeScreen3DManager.Instance != null)
             {
                 MobControl.Level.HomeScreen3DManager.Instance.SetHomeMode(false);
             }
 
-            // 1. Ensure Reference Level 1 Road & Environment is built
-            MobControl.Level.NewRoadBuilder.EnsureNewRoad();
+            // The old Army Run Level 1 is gone: Level 1 now plays the "Overgrown Highway" content (internally
+            // content level 2: sunset sky, wrecks, vines, plant monsters, wyvern) and every later level moves up one.
+            int contentLevel = ContentLevelFor(levelNumber);
+            RemoveLeftoverArmyRunObjects();
 
-            // 2. Setup Camera and Atmosphere for Level Road
-            MobControl.Level.NewRoadBuilder.SetupCameraAndAtmosphere(levelNumber);
+            // Level 1 plays Mob-Control-ad style: "+1 lane" down the right side grows the squad, big-HP boss at the end.
+            // Must be switched on before the road is (re)built so the tiles get laid on the new segments.
+            bool jungleLevel = contentLevel == 10 || contentLevel == 11;   // World 2: Level 9 ocean bridge, Level 10 ruined highway (same setup)
+            bool laneLevel = contentLevel == 2;
+            // Level 2 "Explosive Highway" arena (content 3): full-width road, TNT barrels, weapon gates, zombie wall.
+            // Uses the same squad/gate/horde systems as Level 1 but its own layout + routine (Level2Arena).
+            // Level 3 "Bridge Collapse" (content 4) rides on the same arena setup (road look, squad maths, gates, drums)
+            // Level 4 "Haunted Graveyard" (content 5) too (Level4Graveyard)
+            // Level 5 "Sandstorm / Dune Titan" (content 6) too (Level5Desert)
+            bool arenaLevel = contentLevel == 3 || contentLevel == 4 || contentLevel == 5 || contentLevel == 6 || contentLevel == 7 || contentLevel == 8 || contentLevel == 9 || contentLevel == 10 || contentLevel == 11;
+            MobControl.Level.Level2Arena.SetActive(arenaLevel);
+            MobControl.Level.Level3Bridge.SetActive(contentLevel == 4);
+            MobControl.Level.Level4Graveyard.SetActive(contentLevel == 5);
+            MobControl.Level.Level5Desert.SetActive(contentLevel == 6);
+            MobControl.Level.Level6Frost.SetActive(contentLevel == 7);   // Level 6 "Frozen Avalanche Pass"
+            MobControl.Level.Level7Lake.SetActive(contentLevel == 8);     // Level 7 "Frozen Lake"
+            MobControl.Level.Level8Citadel.SetActive(contentLevel == 9);  // Level 8 final boss
+            MobControl.Level.Level9Jungle.SetActive(jungleLevel);         // World 2, Level 9 "Ocean Bridge"
+            MobControl.Level.Level10Ruins.SetActive(contentLevel == 11);   // World 2, Level 10 "Ruined Highway"
+            if (laneLevel || arenaLevel) MobControl.Level.PowerStripManager.Ensure().SetActiveForLevel(true);
+            else if (MobControl.Level.PowerStripManager.Instance != null) MobControl.Level.PowerStripManager.Instance.SetActiveForLevel(false);
+            if (arenaLevel) PlayerRunnerController.FireRateScale = MobControl.Level.Level2Arena.BASE_FIRE_RATE_SCALE;
+
+            // Two-lane road (reference ads): the squad is locked to the right lane, the red army owns the left
+            if (laneLevel) PlayerRunnerController.LockToLane(MobControl.Level.Level1Lanes.ROAM_MIN_X, MobControl.Level.Level1Lanes.ROAM_MAX_X, MobControl.Level.Level1Lanes.PLAYER_LANE_CENTER);   // team stands at the open end of the barricade, slides across both lanes
+            else if (jungleLevel) PlayerRunnerController.LockToLane(MobControl.Level.Level9Jungle.ROAM_MIN_X, MobControl.Level.Level9Jungle.ROAM_MAX_X, MobControl.Level.Level9Jungle.START_X);
+            else if (arenaLevel) PlayerRunnerController.LockToLane(MobControl.Level.Level2Arena.ROAM_MIN_X, MobControl.Level.Level2Arena.ROAM_MAX_X, 0f);
+            else PlayerRunnerController.UnlockLane();
+            PlayerRunnerController.LateralSpeedScale = laneLevel ? 0.45f : jungleLevel ? MobControl.Level.Level9Jungle.HOLD_LATERAL_SPEED : arenaLevel ? MobControl.Level.Level2Arena.RUN_LATERAL_SPEED : 1f;   // Level 1: the squad side-steps slowly, it holds its spot
+            // Level 1 soldiers march-and-shoot (team holds its spot): steadier stride, lighter bob, slower clip
+            bool holdSpot = laneLevel || arenaLevel;
+            MobControl.Combat.PlayerMobVisualController.StrideRateScale = holdSpot ? 0.62f : 1f;
+            MobControl.Combat.PlayerMobVisualController.BobScale = holdSpot ? 0.5f : 1f;
+            MobControl.Combat.PlayerMobVisualController.AnimSpeedScale = holdSpot ? 0.8f : 1f;
+            MobControl.Combat.PlayerMobVisualController.HoldStill = false;   // Level 2 switches it on at its stop line
+
+            // 1. Ensure Reference Road & Environment is built
+            MobControl.Level.NewRoadBuilder.EnsureNewRoad();
+            bool graveyardLevel = contentLevel == 5;
+            bool desertLevel = contentLevel == 6;
+            bool frostLevel = contentLevel == 7;
+            bool lakeLevel = contentLevel == 8;
+            bool citadelLevel = contentLevel == 9;
+            // Level 2/3 arena uses Level 1's sky, fog and sunlight; Level 4 graveyard night (5); Level 5 sandstorm (6)
+            MobControl.Level.NewRoadBuilder.SetupCameraAndAtmosphere(jungleLevel ? contentLevel : citadelLevel ? 9 : lakeLevel ? 8 : frostLevel ? 7 : desertLevel ? 6 : graveyardLevel ? 5 : (arenaLevel ? 2 : contentLevel));
+            var l1Cam = Camera.main != null ? Camera.main.GetComponent<MobControl.Core.SmoothCameraFollow>() : null;
+            if (l1Cam != null)
+            {
+                // Level 1: camera over the squad's lane, turned slightly left so the red army lane is in view
+                if (laneLevel) l1Cam.SetCameraParameters(MobControl.Level.Level1Lanes.CAMERA_OFFSET, MobControl.Level.Level1Lanes.CAMERA_ROTATION);
+                else if (jungleLevel) l1Cam.SetCameraParameters(MobControl.Level.Level9Jungle.CAMERA_OFFSET, MobControl.Level.Level9Jungle.CAMERA_ROTATION);
+                else if (citadelLevel) l1Cam.SetCameraParameters(MobControl.Level.Level8Citadel.CAMERA_OFFSET, MobControl.Level.Level8Citadel.CAMERA_ROTATION);
+                else if (lakeLevel) l1Cam.SetCameraParameters(MobControl.Level.Level7Lake.CAMERA_OFFSET, MobControl.Level.Level7Lake.CAMERA_ROTATION);
+                else if (frostLevel) l1Cam.SetCameraParameters(MobControl.Level.Level6Frost.CAMERA_OFFSET, MobControl.Level.Level6Frost.CAMERA_ROTATION);
+                else if (desertLevel) l1Cam.SetCameraParameters(MobControl.Level.Level5Desert.CAMERA_OFFSET, MobControl.Level.Level5Desert.CAMERA_ROTATION);
+                else if (graveyardLevel) l1Cam.SetCameraParameters(MobControl.Level.Level4Graveyard.CAMERA_OFFSET, MobControl.Level.Level4Graveyard.CAMERA_ROTATION);
+                else if (arenaLevel) l1Cam.SetCameraParameters(MobControl.Level.Level2Arena.CAMERA_OFFSET, MobControl.Level.Level2Arena.CAMERA_ROTATION);
+                else l1Cam.SetCameraParameters(new Vector3(0f, 5.80f, -6.80f), new Vector3(29.0f, 0f, 0f));
+                // the squad can cross the divider: the camera slides along with it so either lane stays in frame
+                l1Cam.SetFollowXWeight(jungleLevel ? 0f : laneLevel ? MobControl.Level.Level1Lanes.CAMERA_FOLLOW_X : arenaLevel ? MobControl.Level.Level2Arena.CAMERA_FOLLOW_X : 0f);
+                // Level 1: widen the FOV on tall phones so the whole (narrowed) road fits edge to edge
+                l1Cam.SetFitWidth(laneLevel ? MobControl.Level.Level1Lanes.CAMERA_FIT_HALF_WIDTH : jungleLevel ? MobControl.Level.Level9Jungle.CAMERA_FIT_HALF_WIDTH : citadelLevel ? MobControl.Level.Level8Citadel.CAMERA_FIT_HALF_WIDTH : lakeLevel ? MobControl.Level.Level7Lake.CAMERA_FIT_HALF_WIDTH : frostLevel ? MobControl.Level.Level6Frost.CAMERA_FIT_HALF_WIDTH : desertLevel ? MobControl.Level.Level5Desert.CAMERA_FIT_HALF_WIDTH : graveyardLevel ? MobControl.Level.Level4Graveyard.CAMERA_FIT_HALF_WIDTH : arenaLevel ? MobControl.Level.Level2Arena.CAMERA_FIT_HALF_WIDTH : 0f, -0.3f);
+            }
 
             // 3. Configure Level for Endless Road and Enemy Wave Spawners
             if (MobControl.Level.EndlessRoadManager.Instance != null)
             {
-                MobControl.Level.EndlessRoadManager.Instance.CurrentLevel = levelNumber;
+                int before = MobControl.Level.EndlessRoadManager.Instance.CurrentLevel;
+                MobControl.Level.EndlessRoadManager.Instance.CurrentLevel = contentLevel;
+                // Level 2 arena: rebuild a clean road (no wrecks / lava) even when replaying the same level
+                if (arenaLevel && before == contentLevel) MobControl.Level.EndlessRoadManager.Instance.BuildInitialEndlessTrack();
             }
             if (MobControl.Crowd.ZombieRoadWaveSpawner.Instance != null)
             {
-                MobControl.Crowd.ZombieRoadWaveSpawner.Instance.CurrentLevel = levelNumber;
+                MobControl.Crowd.ZombieRoadWaveSpawner.Instance.CurrentLevel = contentLevel;
             }
 
             // 4. Update HUD level title
             if (hudLevelText != null)
             {
-                hudLevelText.text = $"LEVEL {levelNumber}";
+                hudLevelText.text = levelNumber == 8 ? "BOSS" : $"LEVEL {levelNumber}";
             }
 
             // 4. Switch to Gameplay HUD
@@ -8359,13 +8752,19 @@ namespace MobControl.UI
                 MobControl.Crowd.ZombieRoadWaveSpawner.Instance.PrepareForLevelStart();
             }
 
+            // Level 1: the gates lane rolls in on a conveyor and the centre barricade is static (built after the track,
+            // because the track rebuild resets the +1 gate tracking)
+            if (laneLevel) MobControl.Level.Level1Conveyor.Ensure().ResetLevel();
+            else if (MobControl.Level.Level1Conveyor.Instance != null) MobControl.Level.Level1Conveyor.Instance.Shutdown();
+            // first time on Level 1: light arrows to the first barrel and the first +1 gates (never pauses the game)
+            if (laneLevel) MobControl.Level.Level1Tutorial.Begin();
+            else MobControl.Level.Level1Tutorial.Stop();
+
             // 8. Display soothing "Swipe Left / Right to Start" indicator
             ShowSwipeToStartPrompt();
 
-            // 9. Level 1 = Army Run (Top War style crowd runner); other levels tear it down
-            MobControl.Level.ArmyRunLevel.OnMissionStarted(levelNumber);
-
             Debug.Log($"[ZombieSquad] Level {levelNumber} ready! Waiting for user swipe to start.");
+            LevelCover.LevelReady(levelNumber);
         }
 
         private void SetupLevelSpecificContent(int levelNumber)
@@ -8471,6 +8870,7 @@ namespace MobControl.UI
                 victoryPanel.SetActive(true);
                 victoryPanel.transform.SetAsLastSibling();
             }
+            OnVictoryShownForAds(coinsEarned);   // assembles the card (+ x3 coins row) before it bounces in
             StartCoroutine(AnimateVictoryCelebration(starsEarned, coinsEarned));
         }
 
@@ -8548,6 +8948,7 @@ namespace MobControl.UI
                 victoryPanel.SetActive(true);
                 victoryPanel.transform.SetAsLastSibling();
             }
+            OnVictoryShownForAds(coinsEarned);   // assembles the card (+ x3 coins row) before it bounces in
             StartCoroutine(AnimateVictoryCelebration(starsEarned, coinsEarned));
         }
 
@@ -8679,6 +9080,10 @@ namespace MobControl.UI
             isFinishedHandled = true;
             isGameActive = false;
             currentState = ScreenState.Defeat;
+
+            // rewarded-ad SECOND CHANCE popup (Continue / Helicopter) comes before the defeat card
+            if (TryOfferSecondChance(title, subtitle)) return;
+
             MobControl.Audio.ZombieSoundManager.Instance?.PlayDefeat();
 
             Debug.Log($"[ZombieRunnerUIManager] Defeat triggered: title='{title}', subtitle='{subtitle}'");
@@ -8701,6 +9106,8 @@ namespace MobControl.UI
                 defeatSubText.text = !string.IsNullOrEmpty(subtitle) ? subtitle : "Your squad was eliminated.";
                 defeatSubText.gameObject.SetActive(true);
             }
+
+            ShowDefeatInterstitial();
         }
 
         public void TriggerDefeat()
@@ -8719,6 +9126,18 @@ namespace MobControl.UI
             if (defeatPanel != null) defeatPanel.SetActive(false);
             if (starRigRoot != null) starRigRoot.SetActive(false);
             if (starCamera != null) starCamera.enabled = false;
+
+            // A world's last level is beaten (8 = the forest boss: the chopper flies on to the jungle city), or the newest
+            // level there is: go to the map
+            if (activeLevel >= totalLevels || activeLevel == WORLD1_LAST_LEVEL)
+            {
+                startAtLevelMap = true;
+                startAtHomeScreen = false;
+                startAtLevelSelect = false;
+                autoStartMissionOnLoad = false;
+                ReloadCurrentScene();
+                return;
+            }
 
             int next = activeLevel + 1;
             if (next <= totalLevels)
@@ -8763,6 +9182,15 @@ namespace MobControl.UI
             if (isSceneReloading) return;
             isSceneReloading = true;
             Time.timeScale = 1f;
+            // Replay / Next: cover the screen now, through the reload, until the level is built
+            if (autoStartMissionOnLoad) LevelCover.Show(levelToAutoStart > 0 ? levelToAutoStart : 1);
+            // Freeze gameplay until the reloaded scene is set up (IsModalOpen is true while reloading). Leave the
+            // Gameplay state too, so the new scene's Start()s (wave spawner, hazards) don't think a run is live.
+            if (currentState == ScreenState.Gameplay) currentState = ScreenState.SplashScreen;
+            isGameActive = false;
+            isWaitingForFirstSwipe = false;
+            isGamePaused = false;
+            AudioListener.pause = false;
 
             int buildIndex = SceneManager.GetActiveScene().buildIndex;
             string sceneName = SceneManager.GetActiveScene().name;
@@ -8799,6 +9227,7 @@ namespace MobControl.UI
             PlayerPrefs.DeleteKey(PREF_UNLOCKED_LEVEL);
             PlayerPrefs.DeleteKey(PREF_COINS);
             PlayerPrefs.DeleteKey(PREF_DIAMONDS);
+            PlayerPrefs.DeleteKey("L1_TUTORIAL_DONE");   // Level 1 guide shows again
             for (int i = 1; i <= totalLevels; i++)
             {
                 PlayerPrefs.DeleteKey(PREF_STARS_PREFIX + i);

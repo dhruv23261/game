@@ -38,6 +38,17 @@ namespace MobControl.Core
 
             logFilePath = Path.Combine(Application.persistentDataPath, "game_runtime_log.txt");
 
+            // PERFORMANCE (phones): every Debug.Log used to be captured with a full stack trace AND appended to a file
+            // synchronously — dozens of disk writes per second in a fight. Builds now only keep warnings and errors,
+            // without stack traces for plain logs/warnings; only errors/exceptions go to the log file.
+            if (!Application.isEditor)
+            {
+                Debug.unityLogger.filterLogType = LogType.Warning;
+                Application.SetStackTraceLogType(LogType.Log, StackTraceLogType.None);
+                Application.SetStackTraceLogType(LogType.Warning, StackTraceLogType.None);
+            }
+            catcherObj.AddComponent<RuntimeErrorConsole>().enabled = false;   // IMGUI only runs while the console is shown
+
             Application.logMessageReceived += OnLogMessageReceived;
             AppDomain.CurrentDomain.UnhandledException += OnUnhandledException;
 
@@ -46,6 +57,8 @@ namespace MobControl.Core
 
         private static void OnLogMessageReceived(string condition, string stackTrace, LogType type)
         {
+            bool isError = type == LogType.Exception || type == LogType.Error || type == LogType.Assert;
+            if (type == LogType.Log && !Application.isEditor) return;   // plain logs: nothing to keep on the phone
             LogEntry entry = new LogEntry
             {
                 condition = condition,
@@ -66,6 +79,7 @@ namespace MobControl.Core
                 }
             }
 
+            if (!isError) return;   // only errors / exceptions are written to disk
             try
             {
                 if (!string.IsNullOrEmpty(logFilePath))
@@ -110,9 +124,15 @@ namespace MobControl.Core
             {
                 s_showGui = !s_showGui;
             }
+            // a MonoBehaviour with OnGUI costs IMGUI layout passes every frame even when it draws nothing:
+            // the console component is only enabled while it is visible
+            if (console == null) console = GetComponent<RuntimeErrorConsole>();
+            if (console != null && console.enabled != s_showGui) console.enabled = s_showGui;
         }
 
-        private void OnGUI()
+        private RuntimeErrorConsole console;
+
+        internal void DrawConsole()
         {
             if (!s_showGui) return;
 
@@ -180,6 +200,18 @@ namespace MobControl.Core
             GUILayout.EndHorizontal();
 
             GUILayout.EndArea();
+        }
+
+        internal static RuntimeErrorCatcher InstanceForConsole => s_instance;
+    }
+
+    /// <summary>Draws the diagnostic console; enabled only while it is shown (see RuntimeErrorCatcher.Update).</summary>
+    public class RuntimeErrorConsole : MonoBehaviour
+    {
+        private void OnGUI()
+        {
+            var c = RuntimeErrorCatcher.InstanceForConsole;
+            if (c != null) c.DrawConsole();
         }
     }
 }

@@ -85,13 +85,12 @@ namespace MobControl.Core
         {
             if (poolDictionary == null) InitializePools();
 
-            if (!poolDictionary.ContainsKey(tag))
+            if (!poolDictionary.TryGetValue(tag, out Queue<GameObject> queue))   // one hash lookup instead of two
             {
                 Debug.LogWarning($"[ObjectPooler] Pool with tag '{tag}' doesn't exist.");
                 return null;
             }
 
-            Queue<GameObject> queue = poolDictionary[tag];
             GameObject objToSpawn = null;
 
             while (queue.Count > 0 && objToSpawn == null)
@@ -102,7 +101,8 @@ namespace MobControl.Core
             if (objToSpawn == null)
             {
                 // Expand pool dynamically if depleted or destroyed
-                var itemConfig = poolItems.Find(p => p.tag == tag);
+                PoolItem itemConfig = null;   // plain loop: no lambda allocation on every growth
+                for (int i = 0; i < poolItems.Count; i++) if (poolItems[i].tag == tag) { itemConfig = poolItems[i]; break; }
                 if (itemConfig != null && itemConfig.prefab != null)
                 {
                     objToSpawn = Instantiate(itemConfig.prefab, transform);
@@ -113,8 +113,7 @@ namespace MobControl.Core
                 }
             }
 
-            objToSpawn.transform.position = position;
-            objToSpawn.transform.rotation = rotation;
+            objToSpawn.transform.SetPositionAndRotation(position, rotation);   // one transform change instead of two
             objToSpawn.SetActive(true);
 
             return objToSpawn;
@@ -124,15 +123,15 @@ namespace MobControl.Core
         {
             if (obj == null) return;
 
-            if (poolDictionary == null || !poolDictionary.ContainsKey(tag))
+            if (poolDictionary == null || !poolDictionary.TryGetValue(tag, out Queue<GameObject> q))
             {
                 Destroy(obj);
                 return;
             }
 
+            obj.SetActive(false);                                   // deactivate first: the move below then costs nothing
             obj.transform.position = new Vector3(0f, -9999f, 0f);
-            obj.SetActive(false);
-            poolDictionary[tag].Enqueue(obj);
+            q.Enqueue(obj);
         }
 
         /// <summary>Dynamically register a pool at runtime (e.g. from PlayerRunnerController or Bullet).</summary>

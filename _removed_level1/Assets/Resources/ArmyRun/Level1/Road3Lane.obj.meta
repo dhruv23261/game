@@ -1,0 +1,27 @@
+fileFormatVersion: 2
+guid: ff3880309142410ca67343593373dae4
+ModelImporter:
+  serializedVersion: 24600
+  materials:
+    materialImportMode: 0
+  animations:
+    importAnimation: 0
+  meshes:
+    globalScale: 1
+    useFileScale: 1
+    importBlendShapes: 0
+    importCameras: 0
+    importLights: 0
+    isReadable: 0
+    weldVertices: 1
+    meshOptimizationFlags: -1
+    indexFormat: 0
+  tangentSpace:
+    normalSmoothAngle: 50
+    normalImportMode: 1
+    tangentImportMode: 3
+  importAnimation: 0
+  animationType: 0
+  userData: 
+  assetBundleName: 
+  assetBundleVariant: 
