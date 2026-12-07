@@ -54,7 +54,6 @@ namespace MobControl.Level
         public const float DESPAWN_Z = -35.0f;
 
         private readonly List<RoadSegment> segments = new List<RoadSegment>();
-        private int patternIndex = 0;
         private int totalSegmentsPopulated = 0;
 
         // Cached Materials

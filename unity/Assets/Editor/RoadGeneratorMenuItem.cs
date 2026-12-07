@@ -196,8 +196,6 @@ namespace MobControl.EditorTools
                     if (asProp != null) asProp.boolValue = true;
                     var hlProp = so.FindProperty("horizontalLimit");
                     if (hlProp != null) hlProp.floatValue = 2.5f;
-                    var msProp = so.FindProperty("mobileSlideMultiplier");
-                    if (msProp != null) msProp.floatValue = 4.5f;
                     so.ApplyModifiedProperties();
                 }
             }
@@ -240,7 +238,7 @@ namespace MobControl.EditorTools
             if (roadMat == null) roadMat = AssetDatabase.LoadAssetAtPath<Material>("Assets/Resources/Materials/M_StylizedRoad.mat");
             if (roadMat == null) roadMat = NewRoadBuilder.LoadTextureMaterialPublic("Textures/Road/Road_Stylized_Reference.png", "M_StylizedRoad_Endless");
 
-            var renderers = Object.FindObjectsByType<MeshRenderer>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            var renderers = Object.FindObjectsByType<MeshRenderer>(FindObjectsInactive.Include);
             int fixedCount = 0;
             foreach (var mr in renderers)
             {
@@ -684,7 +682,7 @@ namespace MobControl.EditorTools
         [MenuItem("Zombie Squad/Debug Print All Texts")]
         public static void DebugPrintAllTexts()
         {
-            var tmps = Object.FindObjectsByType<TMPro.TextMeshProUGUI>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            var tmps = Object.FindObjectsByType<TMPro.TextMeshProUGUI>(FindObjectsInactive.Include);
             foreach (var t in tmps)
             {
                 if (t.gameObject.activeInHierarchy)
@@ -725,7 +723,7 @@ namespace MobControl.EditorTools
                 int countBefore = player.TotalSquadSize;
                 Debug.Log($"[TEST] Simulating Barricade Hit! Initial Squad Size: {countBefore}");
                 
-                var barricades = Object.FindObjectsByType<MobControl.Level.RoadObstacle>(FindObjectsSortMode.None);
+                var barricades = Object.FindObjectsByType<MobControl.Level.RoadObstacle>();
                 MobControl.Level.RoadObstacle targetObs = null;
                 foreach (var b in barricades)
                 {
@@ -816,7 +814,7 @@ namespace MobControl.EditorTools
             }
 
             // 2. Verify Solid Obstacles & Colliders
-            var colliders = Object.FindObjectsByType<BoxCollider>(FindObjectsSortMode.None);
+            var colliders = Object.FindObjectsByType<BoxCollider>();
             int obstacleCount = 0;
             int solidCount = 0;
             foreach (var col in colliders)
@@ -865,7 +863,7 @@ namespace MobControl.EditorTools
             }
 
             // 5. Verify Road Movement & Game-Over State
-            var obstacles = Object.FindObjectsByType<MobControl.Level.RoadObstacle>(FindObjectsSortMode.None);
+            var obstacles = Object.FindObjectsByType<MobControl.Level.RoadObstacle>();
             Debug.Log($"[GAME-OVER CHECK] RoadObstacles active: {obstacles.Length}. Each obstacle stops EndlessRoadManager immediately upon contact and triggers PlayerRunnerController.Die().");
 
             // 6. Verify Zombie Direction & Target Tracking

@@ -135,7 +135,7 @@ namespace MobControl.EditorTools
             var rt = new RenderTexture(W, H, 24, RenderTextureFormat.ARGB32) { antiAliasing = 4 };
 
             var changed = new List<(Canvas c, RenderMode mode, Camera cam, float dist)>();
-            foreach (var c in Object.FindObjectsByType<Canvas>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
+            foreach (var c in Object.FindObjectsByType<Canvas>(FindObjectsInactive.Exclude))
             {
                 if (!c.isRootCanvas || c.renderMode != RenderMode.ScreenSpaceOverlay) continue;
                 changed.Add((c, c.renderMode, c.worldCamera, c.planeDistance));

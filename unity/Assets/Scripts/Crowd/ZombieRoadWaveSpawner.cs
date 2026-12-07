@@ -153,7 +153,7 @@ namespace MobControl.Crowd
             ClearStrayZombies();
             l1Horde.Clear();
             if (HordeCrowd.Instance != null) HordeCrowd.Instance.Clear();
-            foreach (var g in Object.FindObjectsByType<MobControl.Level.LaneGiant>(FindObjectsSortMode.None)) if (g != null) Destroy(g.gameObject);
+            foreach (var g in Object.FindObjectsByType<MobControl.Level.LaneGiant>()) if (g != null) Destroy(g.gameObject);
 
             // Level 1: nothing stands on the road at the start — the game starts first, then the horde walks in
             // from far up the road. Only the crowd art is prepared here (baked once, before the first swipe).

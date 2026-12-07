@@ -17,10 +17,8 @@ namespace MobControl.Combat
         [SerializeField] private bool stationaryMode = true; // Still khada rahega, forward auto-run disabled
         [SerializeField] private float fixedZ = 0.0f;
         [SerializeField] private float horizontalLimit = 2.5f; // Clamped within road yellow curbs
-        [SerializeField] private float mobileSlideMultiplier = 2.2f; // Smooth, balanced swipe sensitivity
         [SerializeField] private float scrollWheelSensitivity = 0.55f; // Mouse scroll wheel sensitivity
         [SerializeField] private float horizontalLerpSpeed = 16.0f; // Calmer, smooth responsive glide
-        [SerializeField] private float horizontalSensitivity = 10.0f;
 
         [Header("Stopping & Combat Barrier")]
         [SerializeField] private float stoppingDistance = 1.35f;
@@ -78,7 +76,7 @@ namespace MobControl.Combat
             {
                 if (s_instance == null)
                 {
-                    foreach (var p in FindObjectsByType<PlayerRunnerController>(FindObjectsSortMode.None))
+                    foreach (var p in FindObjectsByType<PlayerRunnerController>())
                     {
                         if (p != null && !p.name.Contains("Ally") && !p.name.Contains("Clone"))
                         {
@@ -806,7 +804,7 @@ namespace MobControl.Combat
             passedGateIds.Clear();
 
             // Also clean up any orphan PlayerAlly objects in scene
-            foreach (var go in FindObjectsByType<GameObject>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+            foreach (var go in FindObjectsByType<GameObject>(FindObjectsInactive.Include))
             {
                 if (go != null && go.name.StartsWith("PlayerAlly_"))
                 {

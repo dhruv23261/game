@@ -16,6 +16,9 @@ namespace MobControl.Core
         private static readonly List<LogEntry> s_entries = new List<LogEntry>();
         private static bool s_hasCriticalError = false;
         private static bool s_showGui = false;
+        // Players never see the on-screen console: it only exists in Development Builds.
+        // Release builds still write errors to the log file silently.
+        private static bool ConsoleAllowed => Debug.isDebugBuild && !Application.isEditor;
         private Vector2 scrollPos = Vector2.zero;
         private static string logFilePath = "";
 
@@ -73,7 +76,7 @@ namespace MobControl.Core
             if (type == LogType.Exception || type == LogType.Error)
             {
                 s_hasCriticalError = true;
-                if (!Application.isEditor)
+                if (ConsoleAllowed)
                 {
                     s_showGui = true;
                 }
@@ -93,7 +96,7 @@ namespace MobControl.Core
         private static void OnUnhandledException(object sender, UnhandledExceptionEventArgs e)
         {
             s_hasCriticalError = true;
-            s_showGui = true;
+            if (ConsoleAllowed) s_showGui = true;
             string msg = $"[CRITICAL UNHANDLED EXCEPTION] {e.ExceptionObject}";
             LogEntry entry = new LogEntry
             {
@@ -116,6 +119,12 @@ namespace MobControl.Core
 
         private void Update()
         {
+            if (!ConsoleAllowed)
+            {
+                // release build: no backquote / 4-finger toggle, console never drawn
+                enabled = false;
+                return;
+            }
             if (Input.GetKeyDown(KeyCode.BackQuote))
             {
                 s_showGui = !s_showGui;

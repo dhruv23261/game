@@ -9,7 +9,6 @@ namespace MobControl.Combat
         private PlayerRunnerController leader;
         private Vector3 formationOffset;
         private Animator animator;
-        private float fireTimer = 0f;
         private float fireRate = 0.12f;
         private Vector3 muzzleOffset = new Vector3(0.18f, 0.70f, 0.65f);
         private GameObject bulletPrefab;

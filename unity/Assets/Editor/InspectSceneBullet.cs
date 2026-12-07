@@ -31,7 +31,7 @@ namespace MobControl.EditorTools
         [MenuItem("Zombie Squad/Inspect Active Mobs")]
         public static void InspectActiveMobs()
         {
-            var mobs = Object.FindObjectsByType<MobControl.Crowd.MobUnit>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            var mobs = Object.FindObjectsByType<MobControl.Crowd.MobUnit>(FindObjectsInactive.Include);
             Debug.Log($"[InspectMobs] Total MobUnits in scene: {mobs.Length}");
             int activeCount = 0;
             foreach (var m in mobs)
@@ -228,11 +228,10 @@ namespace MobControl.EditorTools
         public static void InspectAllVisibleMeshes()
         {
             Debug.Log("====================== VISIBLE MESH INSPECTION ======================");
-            var renderers = Object.FindObjectsByType<Renderer>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+            var renderers = Object.FindObjectsByType<Renderer>(FindObjectsInactive.Exclude);
             Debug.Log($"Total ACTIVE renderers in scene: {renderers.Length}");
             foreach (var r in renderers)
             {
-                if (r is CanvasRenderer) continue;
                 string path = r.name;
                 Transform p = r.transform.parent;
                 while (p != null)

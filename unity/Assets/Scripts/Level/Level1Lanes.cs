@@ -34,6 +34,9 @@ namespace MobControl.Level
 
         // The team roams the whole width in the open area in front of it (left = enemy lane, right = gates lane)
         public const float ROAM_MIN_X = -2.7f, ROAM_MAX_X = 2.7f;
+        // Level 1 team only: a bit further left than ROAM_MIN_X so even a lone soldier (gun sits ~0.2 m right of his body)
+        // lines up with the far-left army column at ARMY_MIN_X
+        public const float TEAM_MIN_X = ARMY_MIN_X - 0.2f;
         // camera: a base X plus a share of the team's X, so both lanes stay framed
         public const float CAMERA_BASE_X = 0f, CAMERA_FOLLOW_X = 0f;   // fixed: the whole play width is always on screen
         // the barricade starts this far in front of the team (open space before it) and runs far up the road

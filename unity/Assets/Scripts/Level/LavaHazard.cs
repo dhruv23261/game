@@ -17,7 +17,6 @@ namespace MobControl.Level
         [SerializeField] private Color peakEmission = new Color(5.2f, 2.5f, 0.5f);
 
         [Header("Damage")]
-        [SerializeField] private float hitCooldown = 0.25f;
         private float lastHitTime = -10f;
         private Renderer surfaceRenderer;
         private Material instanceMat;

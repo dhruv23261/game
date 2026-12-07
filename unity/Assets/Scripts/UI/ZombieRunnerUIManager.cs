@@ -265,7 +265,6 @@ namespace MobControl.UI
         private TextMeshProUGUI hudLevelText;
         private Image hudProgressBarFill;
         private RectTransform hudProgressBarFillRt;
-        private float hudProgressTrackWidth = 460f;
         private TextMeshProUGUI hudProgressBarLabel;
         private RectTransform hudBossBadgeRect;
         private Image hudBossBadgeImage;
@@ -341,7 +340,7 @@ namespace MobControl.UI
 
         public static ZombieRunnerUIManager EnsureInstance()
         {
-            ZombieRunnerUIManager[] allManagers = FindObjectsByType<ZombieRunnerUIManager>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            ZombieRunnerUIManager[] allManagers = FindObjectsByType<ZombieRunnerUIManager>(FindObjectsInactive.Include);
             if (allManagers != null && allManagers.Length > 0)
             {
                 Instance = allManagers[0];
@@ -371,7 +370,7 @@ namespace MobControl.UI
 
         private void Awake()
         {
-            ZombieRunnerUIManager[] all = FindObjectsByType<ZombieRunnerUIManager>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            ZombieRunnerUIManager[] all = FindObjectsByType<ZombieRunnerUIManager>(FindObjectsInactive.Include);
             foreach (var m in all)
             {
                 if (m != null && m != this)
@@ -504,6 +503,7 @@ namespace MobControl.UI
                 startAtLevelSelect = false;
                 LaunchFallbackHome();
             }
+            SceneReloadVeil.Reveal();
         }
 
         private void Start()
@@ -4600,7 +4600,7 @@ namespace MobControl.UI
         private void ApplyLoadoutToPlayer()
         {
             MobControl.Combat.WeaponLoadout.Refresh();
-            if (playerRunner == null) playerRunner = FindFirstObjectByType<PlayerRunnerController>();
+            if (playerRunner == null) playerRunner = FindAnyObjectByType<PlayerRunnerController>();
             if (playerRunner != null) playerRunner.ApplyEquippedHeroStats();
         }
 
@@ -8655,7 +8655,7 @@ namespace MobControl.UI
             if (arenaLevel) PlayerRunnerController.FireRateScale = MobControl.Level.Level2Arena.BASE_FIRE_RATE_SCALE;
 
             // Two-lane road (reference ads): the squad is locked to the right lane, the red army owns the left
-            if (laneLevel) PlayerRunnerController.LockToLane(MobControl.Level.Level1Lanes.ROAM_MIN_X, MobControl.Level.Level1Lanes.ROAM_MAX_X, MobControl.Level.Level1Lanes.PLAYER_LANE_CENTER);   // team stands at the open end of the barricade, slides across both lanes
+            if (laneLevel) PlayerRunnerController.LockToLane(MobControl.Level.Level1Lanes.TEAM_MIN_X, MobControl.Level.Level1Lanes.ROAM_MAX_X, MobControl.Level.Level1Lanes.PLAYER_LANE_CENTER);   // team stands at the open end of the barricade, slides across both lanes
             else if (jungleLevel) PlayerRunnerController.LockToLane(MobControl.Level.Level9Jungle.ROAM_MIN_X, MobControl.Level.Level9Jungle.ROAM_MAX_X, MobControl.Level.Level9Jungle.START_X);
             else if (arenaLevel) PlayerRunnerController.LockToLane(MobControl.Level.Level2Arena.ROAM_MIN_X, MobControl.Level.Level2Arena.ROAM_MAX_X, 0f);
             else PlayerRunnerController.UnlockLane();
@@ -9196,18 +9196,23 @@ namespace MobControl.UI
             string sceneName = SceneManager.GetActiveScene().name;
             Debug.Log($"[ZombieRunnerUIManager] ReloadCurrentScene executing: index={buildIndex}, name={sceneName}");
 
-            if (buildIndex >= 0)
+            // Freeze the current page on screen through the reload, so the scene's default state (plain road,
+            // old HUD) never flashes before the level is set up. Revealed at the end of FinishSceneLoadNextFrame.
+            SceneReloadVeil.CoverThen(this, () =>
             {
-                SceneManager.LoadScene(buildIndex);
-            }
-            else if (!string.IsNullOrEmpty(sceneName))
-            {
-                SceneManager.LoadScene(sceneName);
-            }
-            else
-            {
-                SceneManager.LoadScene(0);
-            }
+                if (buildIndex >= 0)
+                {
+                    SceneManager.LoadScene(buildIndex);
+                }
+                else if (!string.IsNullOrEmpty(sceneName))
+                {
+                    SceneManager.LoadScene(sceneName);
+                }
+                else
+                {
+                    SceneManager.LoadScene(0);
+                }
+            });
         }
 
         private void UpdateCurrencyHud()

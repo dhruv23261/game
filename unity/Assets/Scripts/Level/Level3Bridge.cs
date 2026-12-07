@@ -26,7 +26,7 @@ namespace MobControl.Level
 
         /// <summary>User (23 Nov 2026): a STABLE road — no black holes in the deck, no deck crumbling behind the team,
         /// no black broken gap at the end. Set false to bring the broken-bridge pieces back.</summary>
-        public const bool STABLE_ROAD = true;
+        public static readonly bool STABLE_ROAD = true;
 
         public const float RUN_LATERAL_SPEED = 1.0f;    // quick side-steps: holes and girders must be dodgeable
         public const float HOLD_LATERAL_SPEED = 0.6f;

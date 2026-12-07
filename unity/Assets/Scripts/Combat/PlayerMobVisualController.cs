@@ -16,7 +16,6 @@ namespace MobControl.Combat
         [SerializeField] private Transform muzzleTransform;
 
         [Header("Gait Tuning")]
-        [SerializeField] private float runBobFrequency = 11.0f;
         [SerializeField] private float runBobHeight = 0.048f;
         [SerializeField] private float runSwayAngle = 2.0f;
         [SerializeField] private float bankSpeed = 12.0f;

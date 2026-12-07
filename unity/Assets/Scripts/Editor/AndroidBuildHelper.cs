@@ -27,8 +27,8 @@ namespace MobControl.EditorTools
         {
             PlayerSettings.companyName = "MyStudio";
             PlayerSettings.productName = "Zombie Rage";
-            PlayerSettings.bundleVersion = "1.1.0";
-            PlayerSettings.Android.bundleVersionCode = 3;   // Play has 1 (1.0.0) and 2 (1.0.1); must always go up
+            PlayerSettings.bundleVersion = "1.1.1";
+            PlayerSettings.Android.bundleVersionCode = 4;   // Play has 1 (1.0.0), 2 (1.0.1), 3 (1.1.0); must always go up
             PlayerSettings.SetApplicationIdentifier(NamedBuildTarget.Android, "com.mystudio.zombierage");
             PlayerSettings.defaultInterfaceOrientation = UIOrientation.Portrait;
 
@@ -43,7 +43,10 @@ namespace MobControl.EditorTools
 
             // Size: ASTC textures + LZ4HC compressed build data
             EditorUserBuildSettings.androidBuildSubtarget = MobileTextureSubtarget.ASTC;
+            // old API kept on purpose (no debug-symbol zip); its replacement only exists with the Android module loaded
+#pragma warning disable 0618
             EditorUserBuildSettings.androidCreateSymbols = AndroidCreateSymbols.Disabled;
+#pragma warning restore 0618
 
             // SDK compatibility (Android 8.0 Oreo to Android 16 / API Level 36 required by Google Play)
             PlayerSettings.Android.minSdkVersion = AndroidSdkVersions.AndroidApiLevel26;
@@ -86,9 +89,9 @@ namespace MobControl.EditorTools
             Debug.Log("[BuildHelper] Android PlayerSettings successfully configured (OpenGLES3+Vulkan, ARM64, IL2CPP, EngineStrip=On, ASTC).");
         }
 
-        private const string AppIconPath = "Assets/Icons/ZombieRage_Icon.png";
-        private const string AppIconBgPath = "Assets/Icons/ZombieRage_Icon_Background.png";
-        private const string AppIconFgPath = "Assets/Icons/ZombieRage_Icon_Foreground.png";
+        private const string AppIconPath = "Assets/AppIcon/ZombieRage_Icon.png";
+        private const string AppIconBgPath = "Assets/AppIcon/ZombieRage_Icon_Background.png";
+        private const string AppIconFgPath = "Assets/AppIcon/ZombieRage_Icon_Foreground.png";
 
         private static Texture2D LoadIcon(string path)
         {
@@ -111,10 +114,10 @@ namespace MobControl.EditorTools
             Texture2D icon = LoadIcon(AppIconPath);
             Texture2D bg = LoadIcon(AppIconBgPath);
             Texture2D fg = LoadIcon(AppIconFgPath);
-            if (icon == null || bg == null || fg == null) { Debug.LogWarning("[BuildHelper] App icon textures missing in Assets/Icons"); return; }
+            if (icon == null || bg == null || fg == null) { Debug.LogWarning("[BuildHelper] App icon textures missing in Assets/AppIcon"); return; }
 
             // Default icon (fallback for every platform/size without an override)
-            PlayerSettings.SetIconsForTargetGroup(BuildTargetGroup.Unknown, new[] { icon });
+            PlayerSettings.SetIcons(NamedBuildTarget.Unknown, new[] { icon }, IconKind.Any);
 
 #if UNITY_ANDROID
             // Android adaptive icon: layer 0 = background, layer 1 = foreground (content kept in the 66% safe zone)
@@ -166,7 +169,7 @@ namespace MobControl.EditorTools
         {
             string projectBuildDir = Path.Combine(Directory.GetCurrentDirectory(), "Builds");
             if (!Directory.Exists(projectBuildDir)) Directory.CreateDirectory(projectBuildDir);
-            string savePath = Path.Combine(projectBuildDir, "ZombieRage_v1.1.0_Release.aab");
+            string savePath = Path.Combine(projectBuildDir, "ZombieRage_v1.1.1_Release.aab");
 
             PerformBuild(savePath, buildAab: true);
 

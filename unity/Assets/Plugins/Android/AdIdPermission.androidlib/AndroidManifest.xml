@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.mystudio.zombierage.adid">
+    <!-- Required by Play Console: app declares advertising ID use (AdMob). -->
+    <uses-permission android:name="com.google.android.gms.permission.AD_ID" />
+</manifest>

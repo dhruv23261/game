@@ -22,8 +22,6 @@ namespace MobControl.Crowd
         [SerializeField] private string customPoolTag = "";
         [SerializeField] private float moveSpeed = 3.5f;
         [SerializeField] private float activationSightDistance = 48.0f; // Only moves when visible on mobile screen (within 48m)
-        [SerializeField] private float homingTriggerDistance = 8.0f; // Starts gradual steering only within close distance (8m)
-        [SerializeField] private float steerSpeed = 1.8f; // Smooth, gentle drift rate
         [SerializeField] private float attackRange = 1.35f;
         [SerializeField] private int maxHealth = 3;
         [SerializeField] private int attackDamage = 1;
@@ -38,7 +36,6 @@ namespace MobControl.Crowd
         private Animator animator;
         private bool isDead = false;
         private bool isAttacking = false;
-        private bool hasBeenAlerted = false;
         private MobUnit targetEnemy = null;
         private PlayerRunnerController targetPlayer = null;
         private float lastAttackTime = 0f;
@@ -136,7 +133,6 @@ namespace MobControl.Crowd
             }
             isDead = false;
             isAttacking = false;
-            hasBeenAlerted = false;
             targetEnemy = null;
             targetPlayer = null;
             currentHealth = maxHealth;
@@ -530,7 +526,6 @@ namespace MobControl.Crowd
 
         public void TakeDamage(int damage)
         {
-            hasBeenAlerted = true;
             currentHealth -= damage;
             OnMobHealthChanged?.Invoke(currentHealth, maxHealth);
 
