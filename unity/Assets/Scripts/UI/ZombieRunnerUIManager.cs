@@ -49,7 +49,7 @@ namespace MobControl.UI
         [Header("Level Track Settings")]
         [SerializeField] private float levelFinishZ = 120.0f; // End of the zombie street
         [SerializeField] private int activeLevel = 1;
-        [SerializeField] private int totalLevels = 10;   // 8 = the forest map's boss skull; 9+ = World 2 (Lost Jungle City map)
+        [SerializeField] private int totalLevels = 11;   // 8 = the forest map's boss skull; 9+ = World 2 (Lost Jungle City map)
 
         [Header("Splash Settings")]
         [SerializeField] private float splashDurationSeconds = 2.8f;
@@ -704,7 +704,7 @@ namespace MobControl.UI
             }
             if (currentState == ScreenState.LevelMap && !cityViewActive && !worldTransitionPlaying)
             {
-                int unlocked = Mathf.Clamp(PlayerPrefs.GetInt(PREF_UNLOCKED_LEVEL, 1), 1, totalLevels);
+                int unlocked = Mathf.Clamp(GetUnlockedLevel(), 1, totalLevels);
                 for (int lvl = 1; lvl <= 8; lvl++)
                 {
                     if (Input.GetKeyDown((KeyCode)((int)KeyCode.Alpha0 + lvl)) || Input.GetKeyDown((KeyCode)((int)KeyCode.Keypad0 + lvl)))
@@ -2769,8 +2769,7 @@ namespace MobControl.UI
 
         private void UpdateLevelMapVisuals()
         {
-            int unlockedLevel = PlayerPrefs.GetInt(PREF_UNLOCKED_LEVEL, 1);
-            if (unlockedLevel < 1) unlockedLevel = 1;
+            int unlockedLevel = GetUnlockedLevel();
 
             Sprite padlockSprite = LoadPadlockSprite();
 
@@ -3011,8 +3010,7 @@ namespace MobControl.UI
             if (lastMapNodeClickFrame == Time.frameCount) return;
             lastMapNodeClickFrame = Time.frameCount;
 
-            int unlockedLevel = PlayerPrefs.GetInt(PREF_UNLOCKED_LEVEL, 1);
-            if (unlockedLevel < 1) unlockedLevel = 1;
+            int unlockedLevel = GetUnlockedLevel();
 
             if (levelNumber <= unlockedLevel || levelNumber == 1)
             {
@@ -8488,7 +8486,9 @@ namespace MobControl.UI
                 "FROZEN PASS",
                 "FROZEN LAKE",
                 "THE OVERLORD",
-                "OCEAN BRIDGE"
+                "OCEAN BRIDGE",
+                "RUINED HIGHWAY",
+                "CASTLE GATE"
             };
 
             for (int i = 1; i <= totalLevels; i++)
@@ -8633,14 +8633,14 @@ namespace MobControl.UI
 
             // Level 1 plays Mob-Control-ad style: "+1 lane" down the right side grows the squad, big-HP boss at the end.
             // Must be switched on before the road is (re)built so the tiles get laid on the new segments.
-            bool jungleLevel = contentLevel == 10 || contentLevel == 11;   // World 2: Level 9 ocean bridge, Level 10 ruined highway (same setup)
+            bool jungleLevel = contentLevel == 10 || contentLevel == 11 || contentLevel == 12;   // World 2: Level 9 ocean bridge, Level 10 ruined highway, Level 11 castle gate (same setup)
             bool laneLevel = contentLevel == 2;
             // Level 2 "Explosive Highway" arena (content 3): full-width road, TNT barrels, weapon gates, zombie wall.
             // Uses the same squad/gate/horde systems as Level 1 but its own layout + routine (Level2Arena).
             // Level 3 "Bridge Collapse" (content 4) rides on the same arena setup (road look, squad maths, gates, drums)
             // Level 4 "Haunted Graveyard" (content 5) too (Level4Graveyard)
             // Level 5 "Sandstorm / Dune Titan" (content 6) too (Level5Desert)
-            bool arenaLevel = contentLevel == 3 || contentLevel == 4 || contentLevel == 5 || contentLevel == 6 || contentLevel == 7 || contentLevel == 8 || contentLevel == 9 || contentLevel == 10 || contentLevel == 11;
+            bool arenaLevel = contentLevel == 3 || contentLevel == 4 || contentLevel == 5 || contentLevel == 6 || contentLevel == 7 || contentLevel == 8 || contentLevel == 9 || contentLevel == 10 || contentLevel == 11 || contentLevel == 12;
             MobControl.Level.Level2Arena.SetActive(arenaLevel);
             MobControl.Level.Level3Bridge.SetActive(contentLevel == 4);
             MobControl.Level.Level4Graveyard.SetActive(contentLevel == 5);
@@ -8649,7 +8649,8 @@ namespace MobControl.UI
             MobControl.Level.Level7Lake.SetActive(contentLevel == 8);     // Level 7 "Frozen Lake"
             MobControl.Level.Level8Citadel.SetActive(contentLevel == 9);  // Level 8 final boss
             MobControl.Level.Level9Jungle.SetActive(jungleLevel);         // World 2, Level 9 "Ocean Bridge"
-            MobControl.Level.Level10Ruins.SetActive(contentLevel == 11);   // World 2, Level 10 "Ruined Highway"
+            MobControl.Level.Level10Ruins.SetActive(contentLevel == 11 || contentLevel == 12);   // World 2, Level 10 "Ruined Highway" (+ its lane pieces for Level 11)
+            MobControl.Level.Level11Castle.SetActive(contentLevel == 12);   // World 2, Level 11 "Castle Gate"
             if (laneLevel || arenaLevel) MobControl.Level.PowerStripManager.Ensure().SetActiveForLevel(true);
             else if (MobControl.Level.PowerStripManager.Instance != null) MobControl.Level.PowerStripManager.Instance.SetActiveForLevel(false);
             if (arenaLevel) PlayerRunnerController.FireRateScale = MobControl.Level.Level2Arena.BASE_FIRE_RATE_SCALE;

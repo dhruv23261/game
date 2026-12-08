@@ -805,6 +805,37 @@ namespace MobControl.Level
                 return;
             }
 
+            if (level == 12)
+            {
+                // Level 11 Castle Gate: moonlit night, deep blue sky, the castle (~78 m up the road) clear through a light
+                // night mist; torches and the keep windows glow. Kept bright enough to read the squad, tiles and HP numbers.
+                CaptureCustomAtmosphere(mainCam);
+                Color night = new Color(0.1f, 0.13f, 0.26f, 1f);
+                if (mainCam != null)
+                {
+                    mainCam.clearFlags = CameraClearFlags.SolidColor;
+                    mainCam.backgroundColor = night;
+                    mainCam.farClipPlane = 185.0f;
+                }
+                RenderSettings.skybox = null;
+                RenderSettings.fog = true;
+                RenderSettings.fogColor = night;
+                RenderSettings.fogStartDistance = 46.0f;
+                RenderSettings.fogEndDistance = 165.0f;
+                RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Trilight;
+                // cool moonlight, bright enough for play
+                RenderSettings.ambientSkyColor = new Color(0.56f, 0.62f, 0.88f, 1f);
+                RenderSettings.ambientEquatorColor = new Color(0.42f, 0.45f, 0.62f, 1f);
+                RenderSettings.ambientGroundColor = new Color(0.22f, 0.22f, 0.3f, 1f);
+                RenderSettings.ambientIntensity = 1.08f;
+                if (sun != null)
+                {
+                    sun.color = new Color(0.74f, 0.82f, 1.0f, 1f);
+                    sun.intensity = s_defaultSunIntensity * 0.85f;
+                }
+                return;
+            }
+
             if (level == 11)
             {
                 // Level 10 Ruined Highway (user's reference video): hazy warm daylight over a dusty ruined city; the far

@@ -163,7 +163,7 @@ namespace MobControl.Crowd
                 var crowd = HordeCrowd.Ensure();
                 crowd.OnLeak = () => l1Mercy = Mathf.Min(1f, l1Mercy + 0.04f);
                 crowd.EnsureBaked(smallZombiePrefab);
-                bool arena = (currentLevel == 3 || currentLevel == 4 || currentLevel == 5 || currentLevel == 6 || currentLevel == 7 || currentLevel == 8 || currentLevel == 9 || currentLevel == 10 || currentLevel == 11) && MobControl.Level.Level2Arena.IsActive;
+                bool arena = (currentLevel == 3 || currentLevel == 4 || currentLevel == 5 || currentLevel == 6 || currentLevel == 7 || currentLevel == 8 || currentLevel == 9 || currentLevel == 10 || currentLevel == 11 || currentLevel == 12) && MobControl.Level.Level2Arena.IsActive;
                 // Level 2 blocks spawn nearer (no long far-up-the-road march); Level 1 keeps its original 34 m
                 crowd.EntryRushZ = arena ? L2A_ENTRY_RUSH_Z : 34f;
                 if (arena)
@@ -179,6 +179,7 @@ namespace MobControl.Crowd
                     MobControl.Level.Level8Citadel.ResetRun();
                     MobControl.Level.Level9Jungle.ResetRun();
                     MobControl.Level.Level10Ruins.ResetRun();
+                    MobControl.Level.Level11Castle.ResetRun();
                     PreloadLevelArt(currentLevel);
                     MobControl.Combat.PlayerMobVisualController.HoldStill = false;   // walks up the road until the stop line
                     // like Level 1: the whole course (gates, zombies, barrels, bosses) is laid out the moment the level
@@ -258,11 +259,12 @@ namespace MobControl.Crowd
                 MobControl.Level.L8Rig.Prewarm("Level6/Giant", 5.6f);
                 MobControl.Level.L8Rig.Prewarm("Level7/Behemoth", 5.6f);
             }
-            if (content == 11)
+            if (content == 11 || content == 12)
             {
                 Resources.LoadAll("Level9/RedEnemy");
                 Resources.LoadAll("Level9/BossBrute");        // both bosses spawn mid-level: load them now, no hitch
                 Resources.LoadAll("Level9/BossMutantRed");
+                if (content == 12) Resources.LoadAll("Level9/BossMutantGreen");   // Level 11's second boss
             }
             if (content == 10)
             {
@@ -397,9 +399,9 @@ namespace MobControl.Crowd
                 yield return Level8FinalRoutine();   // Level 8 final boss "The Overlord"
                 yield break;
             }
-            if (currentLevel == 11 && MobControl.Level.Level10Ruins.IsActive)
+            if ((currentLevel == 11 || currentLevel == 12) && MobControl.Level.Level10Ruins.IsActive)
             {
-                yield return Level10RuinsRoutine();   // World 2, Level 10 "Ruined Highway"
+                yield return Level10RuinsRoutine(currentLevel == 12);   // World 2, Level 10 "Ruined Highway" / Level 11 "Castle Gate"
                 yield break;
             }
             if (currentLevel == 10 && MobControl.Level.Level9Jungle.IsActive)

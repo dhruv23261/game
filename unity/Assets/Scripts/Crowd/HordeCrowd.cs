@@ -116,6 +116,8 @@ namespace MobControl.Crowd
         /// the squad, then slow to their normal walk. They also grow in over their first half second. No pop-in.
         /// </summary>
         public float EntryRushZ = 34f, EntryRushMul = 2.6f;
+        /// <summary>Scales every zombie's own walk speed (e.g. Level 10's slow start). Reset to 1 by Clear().</summary>
+        public float WalkScale = 1f;
         private const float GROW_IN = 0.5f;
         public int KilledThisRun { get; private set; }
         public int LeakedThisRun { get; private set; }
@@ -175,6 +177,7 @@ namespace MobControl.Crowd
             FarthestHostileZ = -1f;
             LeakedThisRun = 0;
             Squeeze = false;
+            WalkScale = 1f;
             EnsureBuffers();
             for (int i = 0; i < BUCKETS; i++) buckets[i].Clear();
         }
@@ -513,7 +516,7 @@ namespace MobControl.Crowd
                 {
                     Vector3 p = pos[i];
                     float far = p.z - lp.z > EntryRushZ ? EntryRushMul : 1f;   // jog in from the distance
-                    p.z -= (walkSpeed[i] * far + road) * dt;
+                    p.z -= (walkSpeed[i] * far * WalkScale + road) * dt;
                     float dz = p.z - lp.z;
                     age[i] += dt;
                     if (harmless[i])

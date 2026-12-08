@@ -78,7 +78,23 @@ namespace MobControl.UI
         private Image citySkullGlowImg;
         private readonly Image[] cityTorchGlowImgs = new Image[2];
 
-        private bool World1Cleared => PlayerPrefs.GetInt(PREF_STARS_PREFIX + 8, 0) > 0;
+        // DEV: in the Unity Editor every level (forest 1-8 + jungle 9-12) is open, so any level can be tested
+        // straight away. Phone / APK builds are NOT affected (normal progression). Set to false to test progression.
+#if UNITY_EDITOR
+        private const bool DevUnlockAllLevels = true;
+#else
+        private const bool DevUnlockAllLevels = false;
+#endif
+        private const int DevUnlockUpTo = 12;
+
+        /// <summary>Saved unlocked level, raised to DevUnlockUpTo in the Editor.</summary>
+        private int GetUnlockedLevel()
+        {
+            int u = Mathf.Max(1, PlayerPrefs.GetInt(PREF_UNLOCKED_LEVEL, 1));
+            return DevUnlockAllLevels ? Mathf.Max(u, DevUnlockUpTo) : u;
+        }
+
+        private bool World1Cleared => DevUnlockAllLevels || PlayerPrefs.GetInt(PREF_STARS_PREFIX + 8, 0) > 0;
 
         /// <summary>Stops an in-flight World 2 chopper cinematic and cleans up transient pieces/audio.</summary>
         private void AbortWorld2Transition()
@@ -387,7 +403,8 @@ namespace MobControl.UI
         private readonly Transform[] cityNodeTrs = new Transform[CityLevelCount];
 
         private bool CityLevelDone(int index) => PlayerPrefs.GetInt(PREF_STARS_PREFIX + (CityFirstLevel + index), 0) > 0;
-        private bool CityLevelOpen(int index) => index == 0 || CityLevelDone(index - 1);
+        private bool CityLevelOpen(int index) => index == 0 || CityLevelDone(index - 1)
+            || (DevUnlockAllLevels && CityFirstLevel + index <= DevUnlockUpTo);
         private bool CityLevelBuilt(int index) => CityFirstLevel + index <= totalLevels;
 
         private Transform BuildCityNode(Transform parent, int index, Sprite padlock)

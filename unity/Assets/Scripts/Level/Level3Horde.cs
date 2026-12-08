@@ -152,6 +152,7 @@ namespace MobControl.Level
 
         private static GameObject s_model;
         private static AnimationClip s_walk, s_punch, s_death;
+        private AnimationClip myWalk, myPunch, myDeath;   // this instance's clips (two bosses of different models can be alive at once)
         private static Material s_mat, s_barBack, s_barFill;
         private static bool s_loaded;
         public const string DEFAULT_FOLDER = "Level3/Brute";
@@ -218,6 +219,7 @@ namespace MobControl.Level
         private void Init(int hitPoints, float walkSpeed, float heightM)
         {
             maxHp = hp = Mathf.Max(1, hitPoints);
+            myWalk = s_walk; myPunch = s_punch; myDeath = s_death;   // its own clips: another boss may load a different model folder later
             speed = walkSpeed;
             height = heightM;
             mpb = new MaterialPropertyBlock();
@@ -482,13 +484,13 @@ namespace MobControl.Level
         private void Animate(float dt, bool atTeam)
         {
             if (!graph.IsValid()) return;
-            float walkLen = Mathf.Max(0.05f, s_walk.length);
+            float walkLen = Mathf.Max(0.05f, myWalk.length);
             if (!atTeam && strideM > 0.01f) walkT += dt * Mathf.Min(2f, moveSpeed * walkLen / strideM);
             walkPlay.SetTime(walkT % walkLen);
             float target = 0f, pt = 0f;
-            if (atTeam && s_punch != null && nextPunch > 0f)
+            if (atTeam && myPunch != null && nextPunch > 0f)
             {
-                float len = Mathf.Max(0.05f, s_punch.length);
+                float len = Mathf.Max(0.05f, myPunch.length);
                 float hit = len * PUNCH_HIT_FRAC;
                 float since = PUNCH_PERIOD - (nextPunch - Time.time);
                 float windupAt = PUNCH_PERIOD - hit;
@@ -525,8 +527,8 @@ namespace MobControl.Level
                 MobControl.Crowd.HordeCrowd.Instance?.KillInRadius(transform.position, 3f);
                 flash = 1f;
             }
-            float len = s_death != null ? Mathf.Max(0.3f, s_death.length) : 1.2f;
-            if (graph.IsValid() && s_death != null)
+            float len = myDeath != null ? Mathf.Max(0.3f, myDeath.length) : 1.2f;
+            if (graph.IsValid() && myDeath != null)
             {
                 float w = Mathf.Clamp01(deathT / 0.15f);
                 mixer.SetInputWeight(0, (1f - w) * (1f - punchW));

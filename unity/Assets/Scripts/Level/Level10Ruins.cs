@@ -217,7 +217,9 @@ namespace MobControl.Level
     // ═════════════════════════════════════════════════════════════════════════════════════════════
     public class J10Blocker : MonoBehaviour
     {
-        public enum Kind { Pillar, Tank }
+        public enum Kind { Pillar, Tank, Barricade, Cannon }   // Barricade + Cannon: Level 11 "Castle Gate"
+        /// <summary>Level 11: an enemy CANNON cart was shot down (the spawner turns the castle wall cannons on the army).</summary>
+        public static System.Action<J10Blocker> OnCannonBroken;
         private static readonly List<J10Blocker> s_all = new List<J10Blocker>();
         public static void ClearAll() => s_all.Clear();
 
@@ -230,9 +232,6 @@ namespace MobControl.Level
         private bool flashOn;
         private Transform body;
         private TextMeshPro hpText;
-        private Renderer[] rends;
-        private MaterialPropertyBlock mpb;
-        private static readonly int ID_COLOR = Shader.PropertyToID("_Color");
         private static Material s_tankBody, s_tankBand, s_tankCap, s_concrete, s_rebar, s_hazard;
 
         /// <summary>Largest Z of an unbroken blocker in lane <paramref name="laneX"/> in front of <paramref name="z"/>; MinValue if none.</summary>
@@ -252,7 +251,7 @@ namespace MobControl.Level
         /// <param name="stopAhead">it stops this far in front of the squad (the lane's open end)</param>
         public static J10Blocker Build(Transform parent, Kind kind, float laneX, float worldZ, int hp, float speed, float stopAhead, bool growIn)
         {
-            var go = new GameObject(kind == Kind.Tank ? "J10_FuelTank" : "J10_Pillar");
+            var go = new GameObject("J10_" + kind);
             go.transform.SetParent(parent, true);
             go.transform.position = new Vector3(laneX, 0f, worldZ);
             var b = go.AddComponent<J10Blocker>();
@@ -261,11 +260,15 @@ namespace MobControl.Level
             b.speed = speed;
             b.stopAhead = stopAhead;
             b.maxHp = b.hp = Mathf.Max(1, hp);
-            b.mpb = new MaterialPropertyBlock();
             b.body = new GameObject("Body").transform;
             b.body.SetParent(go.transform, false);
-            if (kind == Kind.Tank) b.BuildTank(); else b.BuildPillar();
-            b.rends = b.body.GetComponentsInChildren<Renderer>(true);
+            switch (kind)
+            {
+                case Kind.Tank: b.BuildTank(); break;
+                case Kind.Barricade: J11Pieces.BuildBarricade(b.body, out b.halfDepth, out b.height); break;
+                case Kind.Cannon: J11Pieces.BuildCannonCart(b.body, out b.halfDepth, out b.height); break;
+                default: b.BuildPillar(); break;
+            }
             b.hpText = Level2Arena.Label(go.transform, new Vector3(0f, b.height + 0.75f, 0f), new Vector2(2.4f, 0.9f), b.maxHp.ToString(),
                                          Color.white, new Color32(20, 20, 24, 255));
             b.hpText.gameObject.AddComponent<L3FaceCamera>();
@@ -357,6 +360,21 @@ namespace MobControl.Level
                 cam?.TriggerShake(0.4f);
                 MobControl.UI.ZombieRunnerUIManager.Instance?.ShowMultiplierPop("BOOM! +99 FREE!");
             }
+            else if (kind == Kind.Barricade)
+            {
+                // the wooden barricade bursts into splinters
+                L3Art.Dust(c, new Vector3(1.4f, height, 1f), 18, new Color(0.62f, 0.5f, 0.34f, 0.8f), new Color(0.45f, 0.36f, 0.24f, 0.55f), 3f);
+                for (int i = 0; i < 9; i++) L2Debris.Spawn(c, i % 3 == 0 ? new Color(0.45f, 0.3f, 0.16f) : new Color(0.74f, 0.55f, 0.3f), 0.28f, 6f);
+                MobControl.Audio.ZombieSoundManager.Instance?.PlayExplosion(c);
+                cam?.TriggerShake(0.2f);
+            }
+            else if (kind == Kind.Cannon)
+            {
+                L2Explosion.Spawn(c, 1.6f, true);
+                for (int i = 0; i < 6; i++) L2Debris.Spawn(c, i % 2 == 0 ? new Color(0.8f, 0.16f, 0.12f) : new Color(0.35f, 0.25f, 0.16f), 0.25f, 6f);
+                cam?.TriggerShake(0.25f);
+                OnCannonBroken?.Invoke(this);
+            }
             else
             {
                 L3Art.Dust(c, new Vector3(1.4f, height, 1f), 26, new Color(0.75f, 0.73f, 0.7f, 0.85f), new Color(0.5f, 0.48f, 0.46f, 0.6f), 3f);
@@ -399,12 +417,13 @@ namespace MobControl.Level
             if (hpText != null && hp != shownHp) { shownHp = hp; hpText.text = hp.ToString(); }
             pop = Mathf.MoveTowards(pop, 0f, dt * 4f);
             if (hpText != null) hpText.transform.localScale = Vector3.one * (1f + 0.2f * pop);
-            if (flash <= 0f && !flashOn) return;   // phones: no property-block writes unless a hit flash is fading
+            // hit feedback: a small squash-punch of the body. No colour tint, so the tank / pillar keep their own
+            // colours (the old _Color override painted every part white).
+            if (flash <= 0f && !flashOn) return;
             flash = Mathf.MoveTowards(flash, 0f, dt * 7f);
             flashOn = flash > 0f;
-            mpb.Clear();
-            mpb.SetColor(ID_COLOR, Color.Lerp(Color.white, new Color(2f, 1.7f, 1.5f, 1f), flash));
-            for (int i = 0; i < rends.Length; i++) if (rends[i] != null) rends[i].SetPropertyBlock(mpb);
+            float s = 0.06f * flash;
+            body.localScale = new Vector3(1f + s, 1f - s, 1f + s);
         }
     }
 }
